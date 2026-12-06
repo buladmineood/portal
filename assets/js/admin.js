@@ -3,7 +3,7 @@ import {
   identityFields, linkBox,
   loginLabel, markClean, markDirty, mount, mountShell, pageHead, progress, securityCards, showError, showFieldErrors, showUpdateBar, startLive, statusPill,
   timeAgo, toast, uploadFile,
-} from './core.js?v=96f3d53dec';
+} from './core.js?v=08f8e52da4';
 
 let shell;
 let main;
@@ -664,25 +664,47 @@ function registerSource(title, source, rows) {
 const addressLine = (a) => a && [a.postalCode, a.city, a.street].filter(Boolean).join(', ');
 const peopleLine = (people) => people.map((p) => `${p.name} (${p.role})`).join('; ');
 
-function registersCard(url) {
-  const body = h('div', { class: 'stack-tight', 'aria-live': 'polite' },
-    h('p', { class: 'small muted' }, 'Сверява наименованието, състоянието, представляващия и седалището от профила с данните в регистрите. Проверката се записва в историята.'));
-  const run = async (fresh) => {
-    button.disabled = true;
-    button.textContent = 'Проверяваме…';
-    try {
-      const result = await api(`${url}/registers`, { method: 'POST', body: { fresh } });
-      markDirty(); // записът в историята не бива да изтрива резултата при опресняване на заден план
-      body.replaceChildren(...registersResult(result));
-      button.textContent = 'Проверете отново';
-    } catch (err) {
-      toast(err.message, 'error');
-      button.textContent = 'Проверете в регистрите';
-    }
-    button.disabled = false;
-  };
-  const button = h('button', { class: 'btn btn--ghost btn--small', type: 'button', onclick: () => run(button.textContent !== 'Проверете в регистрите') }, 'Проверете в регистрите');
-  return h('div', { class: 'card stack-tight' }, h('h2', { class: 'card__title' }, 'Търговски регистър и БУЛСТАТ'), body, button);
+// Данните от регистрите се зареждат сами при отваряне на клиента. Пазят се за страницата, за да не се
+// питат регистрите при всяко опресняване на заден план; ключът включва ЕИК, за да се сменят при редакция.
+const registerResults = new Map();
+
+function registersCard(url, eik) {
+  const key = `${url}:${eik}`;
+  const body = h('div', { class: 'stack-tight', 'aria-live': 'polite' }, h('p', { class: 'small muted' }, 'Извличаме данните от регистрите…'));
+  const show = (result) => body.replaceChildren(...registersResult(result));
+  const button = h('button', {
+    class: 'btn btn--ghost btn--small', type: 'button',
+    onclick: async () => {
+      button.disabled = true;
+      button.textContent = 'Проверяваме…';
+      try {
+        const result = await api(`${url}/registers`, { method: 'POST', body: { fresh: true } });
+        registerResults.set(key, result);
+        markDirty(); // записът в историята не бива да изтрива резултата при опресняване на заден план
+        show(result);
+        toast('Проверката е записана в историята.');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+      button.textContent = 'Проверете наново и запишете';
+      button.disabled = false;
+    },
+  }, 'Проверете наново и запишете');
+
+  if (registerResults.has(key)) show(registerResults.get(key));
+  else {
+    api(`${url}/registers`)
+      .then((result) => {
+        registerResults.set(key, result);
+        show(result);
+      })
+      .catch((err) => body.replaceChildren(h('p', { class: 'small muted' }, `Данните от регистрите не се заредиха: ${err.message}`)));
+  }
+  return h('div', { class: 'card stack-tight' },
+    h('h2', { class: 'card__title' }, 'Търговски регистър и БУЛСТАТ'),
+    body,
+    button,
+    h('p', { class: 'small muted' }, 'Бутонът изтегля данните наново и записва проверката в историята на клиента.'));
 }
 
 function registersResult(result) {
@@ -709,7 +731,7 @@ function registersResult(result) {
       ['Вид', [d.kind, d.legalForm].filter(Boolean).join(', ')], ['Състояние', d.state], ['Адрес', addressLine(d.address)],
       ['Управление', peopleLine(d.representatives)], ['Дейност', d.activity], ['Имейл', d.address?.email], ['Телефон', d.address?.phone],
     ]),
-    h('p', { class: 'small muted' }, `Справка от ${formatTime(result.checkedAt)}. Данните се пазят до 12 часа; „Проверете отново“ ги изтегля наново.`),
+    h('p', { class: 'small muted' }, `Справка от ${formatTime(result.checkedAt)}. Данните се пазят до 12 часа.`),
   ];
 }
 
@@ -815,7 +837,7 @@ async function viewClient(id) {
           h('h2', { class: 'card__title' }, c.egnMasked ? 'ЕГН/ЛНЧ' : 'ЕГН/ЛНЧ на представляващия'),
           h('p', { class: 'row' }, egnValue, reveal),
           h('p', { class: 'small muted', style: 'margin-top:8px' }, 'Всеки преглед на пълното ЕГН се записва в историята.')),
-        isCompany && c.eik && registersCard(url),
+        isCompany && c.eik && registersCard(url, c.eik),
         h('div', { class: 'card stack-tight' },
           h('h2', { class: 'card__title' }, 'Вход в портала'),
           h('p', { class: 'small' }, loginLabel(c)),

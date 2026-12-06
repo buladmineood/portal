@@ -664,3 +664,4 @@ td a:hover { text-decoration: underline; }
 .register-compare [data-match='false'] .register-compare__mark { color: var(--error); }
 .register-compare [data-match='true'] .register-compare__mark { color: var(--ok); }
 .register-source { padding-top: 10px; border-top: 1px solid var(--line); }
+.register-hint__fill { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }

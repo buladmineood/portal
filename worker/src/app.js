@@ -837,12 +837,18 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     return json({ eik, checkedAt, complete, summary });
   }
 
-  // Сверява данните на фирмата с регистрите и оставя запис в историята на клиента.
+  // Сверява данните на фирмата с регистрите. GET се зарежда сам при отваряне на клиента и не оставя запис;
+  // POST е изричната проверка от оператора: може да изтегли данните наново и се записва в историята на клиента.
   async function adminCheckClientRegisters(request, id) {
     const operator = requireOperator(await requireSession(request));
     const [client] = await store.find('clients', 'id', id);
     if (!client) throw new HttpError(404, 'Клиентът не е намерен.');
     if (!client.companyName || !isValidEik(client.eik)) throw new HttpError(422, 'Клиентът няма валиден ЕИК/БУЛСТАТ.');
+    if (request.method === 'GET') {
+      await rateLimit(request, 'registers');
+      const result = await lookupEik(client.eik, { fetchImpl, now });
+      return json({ ...result, comparison: compareWithClient(client, result) });
+    }
     const body = await readBody(request);
     const result = await lookupEik(client.eik, { fetchImpl, now, fresh: body.fresh === true });
     const comparison = compareWithClient(client, result);
@@ -1795,7 +1801,7 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       if (method === 'PATCH') return adminUpdateClient(request, m[1]);
     }
     if (method === 'POST' && (m = path.match(/^\/api\/admin\/clients\/([\w-]{1,60})\/egn$/))) return adminRevealEgn(request, m[1]);
-    if (method === 'POST' && (m = path.match(/^\/api\/admin\/clients\/([\w-]{1,60})\/registers$/))) return adminCheckClientRegisters(request, m[1]);
+    if ((method === 'GET' || method === 'POST') && (m = path.match(/^\/api\/admin\/clients\/([\w-]{1,60})\/registers$/))) return adminCheckClientRegisters(request, m[1]);
     if (method === 'GET' && (m = path.match(/^\/api\/registers\/(\d{9}|\d{13})$/))) return registerLookup(request, m[1]);
     if (method === 'GET' && (m = path.match(/^\/api\/auth\/(\w+)\/start$/)) && isProvider(m[1])) return authStart(m[1]);
     if (method === 'GET' && (m = path.match(/^\/api\/auth\/(\w+)\/callback$/)) && isProvider(m[1])) return authCallback(request, m[1], url);

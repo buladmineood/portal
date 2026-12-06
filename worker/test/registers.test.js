@@ -207,6 +207,14 @@ test('API: операторът сверява клиента с регистр�
   assert.equal(event.action, 'Проверка в Търговския регистър и БУЛСТАТ: данните съвпадат');
   assert.equal(event.visibility, 'Вътрешно');
 
+  // Автоматичното зареждане при отваряне на клиента (GET) показва същото сравнение, без запис в историята.
+  const auto = setup();
+  const viewed = await call(auto.app, 'GET', '/api/admin/clients/C-1/registers', { as: 'op' });
+  assert.equal(viewed.status, 200);
+  assert.equal(viewed.data.comparison.length, 4);
+  assert.deepEqual(await auto.store.find('events', 'requestId', 'C-1'), []);
+  assert.equal((await call(auto.app, 'GET', '/api/admin/clients/C-1/registers', { as: 'alice' })).status, 403);
+
   const down = setup({ crStatus: 500 });
   await call(down.app, 'POST', '/api/admin/clients/C-1/registers', { as: 'op', body: {} });
   const [failed] = await down.store.find('events', 'requestId', 'C-1');

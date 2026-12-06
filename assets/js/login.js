@@ -1,4 +1,4 @@
-import { api, h, showError, showFieldErrors } from './core.js?v=96f3d53dec';
+import { api, h, showError, showFieldErrors } from './core.js?v=08f8e52da4';
 
 const isOperatorPage = document.body.dataset.role === 'operator';
 const form = document.getElementById('login-form');

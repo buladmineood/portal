@@ -340,22 +340,38 @@ const titleCase = (s) => (s === s.toLocaleUpperCase('bg')
   ? s.toLocaleLowerCase('bg').replace(/(^|[\s-])(\p{L})/gu, (_, sep, ch) => sep + ch.toLocaleUpperCase('bg'))
   : s);
 
+const FILL_LABELS = {
+  companyName: 'наименование', representative: 'представляващ', representativeRole: 'длъжност', city: 'населено място',
+  region: 'област', municipality: 'община', postalCode: 'пощенски код', address: 'улица и номер', legalForm: 'правна форма',
+};
+
+// Вписва стойност в поле. Без overwrite попълва само празно поле; вече въведено различно остава в kept.
+export function fillField(el, value, { overwrite = false, filled, kept }) {
+  if (!el || el.disabled || !value || el.value === value) return;
+  if (el.value.trim() && !overwrite) {
+    kept.push(FILL_LABELS[el.name.split('.').pop()] || el.name);
+    return;
+  }
+  el.value = value;
+  el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+  filled.push(FILL_LABELS[el.name.split('.').pop()] || el.name);
+}
+
 // Попълва полетата на фирмата и адреса на седалището. Областта и общината се вземат от справочника по населено място и п.к.
-export async function fillFromRegister(form, summary) {
-  const set = (name, value) => {
-    const el = form.elements[name];
-    if (!el || el.disabled || !value) return;
-    el.value = value;
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-  };
+// Връща { filled, kept }: попълнените полета и онези, които потребителят вече е въвел различно.
+export async function fillFromRegister(form, summary, { overwrite = false } = {}) {
+  const result = { filled: [], kept: [] };
+  const set = (name, value) => fillField(form.elements[name], value, { overwrite, ...result });
   set('companyName', summary.name);
   const rep = summary.representatives[0];
   if (rep) {
+    const keptBefore = result.kept.length;
     set('representative', titleCase(rep.name));
-    set('representativeRole', rep.role);
+    // Длъжността е на човека от регистъра: не се вписва до име, което потребителят е въвел различно.
+    if (result.kept.length === keptBefore) set('representativeRole', rep.role);
   }
   const a = summary.address;
-  if (!a) return;
+  if (!a) return result;
   set('city', a.city);
   set('address', a.street);
   const places = await loadPlaces();
@@ -363,27 +379,53 @@ export async function fillFromRegister(form, summary) {
   const place = places?.places.find((p) => p.key === key && a.postalCode && p.codes.includes(a.postalCode))
     || places?.places.find((p) => p.key === key && (!a.region || p.region === a.region));
   set('postalCode', a.postalCode || place?.codes[0]);
-  const region = form.elements.region;
-  if (place && region && !region.disabled) {
-    region.value = place.region;
-    region.dispatchEvent(new Event('change'));
-    form.elements.municipality.value = place.municipality;
+  const { region, municipality } = form.elements;
+  if (place && region && !region.disabled && (overwrite || !region.value || region.value === place.region)) {
+    if (region.value !== place.region) {
+      region.value = place.region;
+      region.dispatchEvent(new Event('change')); // зарежда общините на областта
+      result.filled.push(FILL_LABELS.region);
+    }
+    set('municipality', place.municipality);
+  } else if (place && region?.value) {
+    result.kept.push(FILL_LABELS.region);
   }
+  return result;
 }
 
-// Справка под полето за ЕИК. onFill получава обобщението от регистрите, когато потребителят натисне бутона.
-export function registerLookup(input, { fillLabel = 'Попълнете данните от регистъра', onFill } = {}) {
+const joinLabels = (labels) => [...new Set(labels)].join(', ');
+
+// Справка под полето за ЕИК. Щом ЕИК е валиден, данните от регистрите се извличат и autoFill попълва празните полета.
+// autoFill(summary, { overwrite }) връща { filled, kept }; при kept се предлага замяна и на въведеното от потребителя.
+export function registerLookup(input, { autoFill } = {}) {
   const box = h('div', { class: 'register-hint', 'aria-live': 'polite' });
   const note = (text) => box.replaceChildren(h('p', { class: 'small muted' }, text));
   let current = input.value.trim(); // вече запазен ЕИК не се проверява при всяко отваряне
   let timer;
+
+  function fillStatus(filled, kept, summary) {
+    const parts = [];
+    if (filled.length) parts.push(h('span', { class: 'small' }, `Попълнено от регистъра: ${joinLabels(filled)}. Проверете данните, преди да запазите.`));
+    if (kept.length) {
+      const replace = h('button', {
+        type: 'button', class: 'link-btn small',
+        onclick: async () => {
+          const again = await autoFill(summary, { overwrite: true });
+          replace.parentElement.replaceWith(fillStatus([...filled, ...again.filled], [], summary));
+        },
+      }, 'Заменете с данните от регистъра');
+      parts.push(h('span', { class: 'small' }, `Различно от регистъра, оставено както сте го въвели: ${joinLabels(kept)}. `, replace));
+    }
+    return h('div', { class: 'register-hint__fill' }, parts);
+  }
+
   async function check() {
     const eik = input.value.trim();
     if (eik === current) return;
     current = eik;
     box.replaceChildren();
     if (!isValidEik(eik)) return;
-    note('Проверяваме в Търговския регистър и БУЛСТАТ…');
+    note('Извличаме данните от Търговския регистър и БУЛСТАТ…');
     try {
       const { summary, complete } = await lookupRegisters(eik);
       if (current !== eik) return;
@@ -392,19 +434,14 @@ export function registerLookup(input, { fillLabel = 'Попълнете данн
         return;
       }
       const warn = summary.active === false;
-      const fill = onFill && h('button', {
-        type: 'button', class: 'link-btn small',
-        onclick: async () => {
-          await onFill(summary);
-          fill.replaceWith(h('span', { class: 'small' }, 'Попълнено. Проверете данните, преди да запазите.'));
-        },
-      }, fillLabel);
+      const { filled, kept } = autoFill ? await autoFill(summary, { overwrite: false }) : { filled: [], kept: [] };
+      if (current !== eik) return;
       box.replaceChildren(h('div', { class: `register-hint__card${warn ? ' is-warn' : ''}` },
         icon(warn ? 'alert' : 'check', 18),
         h('div', { class: 'register-hint__text' },
           h('strong', {}, summary.name),
           h('span', { class: 'small muted' }, `${summary.status} · ${summary.source}`),
-          fill)));
+          (filled.length || kept.length) && fillStatus(filled, kept, summary))));
     } catch (err) {
       if (current === eik) note(err.message);
     }
@@ -423,7 +460,7 @@ export function identityFields(kind, c = {}) {
   if (kind === 'company') {
     const eik = field({ name: 'eik', label: 'ЕИК/БУЛСТАТ', value: c.eik, inputmode: 'numeric', maxlength: 13, placeholder: '9 или 13 цифри' });
     const eikInput = eik.querySelector('input');
-    eik.append(registerLookup(eikInput, { onFill: (summary) => fillFromRegister(eikInput.form, summary) }));
+    eik.append(registerLookup(eikInput, { autoFill: (summary, options) => fillFromRegister(eikInput.form, summary, options) }));
     return h('div', { class: 'form__grid', 'data-kind': 'company' },
       field({ name: 'companyName', label: 'Наименование на фирмата', value: c.companyName, autocomplete: 'organization', maxlength: 200, wrapClass: 'full' }),
       eik,
