@@ -1,4 +1,4 @@
-import { api, contactFields, fatal, formValues, h, icon, identityFields, mount, showError, showFieldErrors } from './core.js?v=96f3d53dec';
+import { api, contactFields, fatal, formValues, h, icon, identityFields, mount, showError, showFieldErrors } from './core.js?v=08f8e52da4';
 
 async function init() {
   const me = await api('/me');

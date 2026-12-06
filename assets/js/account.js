@@ -1,9 +1,9 @@
 import {
   api, canRefreshNow, CATEGORY_ICONS, confirmDialog, contactFields, copyButton, emptyState, fatal, field, formatDate, formatSize, formatTime, formValues, formView, h,
-  icon, identityFields, isShown, registerLookup, uploadFile,
+  fillField, icon, identityFields, isShown, registerLookup, uploadFile,
   loginLabel, markClean, mount, mountShell, pageHead, progress, securityCards, showError, showFieldErrors, showUpdateBar, startLive, statusPill, timeAgo,
   toast, tracker,
-} from './core.js?v=96f3d53dec';
+} from './core.js?v=08f8e52da4';
 
 let main;
 let state;
@@ -162,14 +162,26 @@ function declarationEditor(definition, client, data) {
       placeholder: f.placeholder || (f.kind === 'egn' ? '10 цифри' : null),
       oninput: (e) => { row[f.name] = e.target.value; },
     });
-    // До ЕИК: справка в регистрите и попълване на наименованието и правната форма в същия ред.
+    // До ЕИК: наименованието и правната форма в същия ред се попълват автоматично от регистрите.
+    // Полетата се сменят на място, без да се прерисува формата, за да остане съобщението под ЕИК.
     const legalForm = fields.find((x) => x.name === 'legalForm' && x.kind === 'choice');
+    const sibling = (fieldName) => document.getElementById(id.replace(/[^.]+$/, fieldName));
     const lookup = f.kind === 'eik' && registerLookup(input, {
-      fillLabel: 'Попълнете наименованието',
-      onFill: (summary) => {
-        if (fields.some((x) => x.name === 'companyName')) row.companyName = summary.name;
-        if (legalForm?.options.includes(summary.legalFormShort)) row.legalForm = summary.legalFormShort;
-        render(id);
+      autoFill: (summary, { overwrite }) => {
+        const result = { filled: [], kept: [] };
+        fillField(sibling('companyName'), summary.name, { overwrite, ...result });
+        // Изборът от списък прерисува формата при change, затова правната форма се записва без събитие.
+        const select = sibling('legalForm');
+        const short = summary.legalFormShort;
+        if (select && legalForm.options.includes(short) && select.value !== short) {
+          if (select.value && !overwrite) result.kept.push('правна форма');
+          else {
+            select.value = short;
+            row.legalForm = short;
+            result.filled.push('правна форма');
+          }
+        }
+        return result;
       },
     });
     return h('div', { class: wrap }, h('label', { for: id }, label), input, lookup);
