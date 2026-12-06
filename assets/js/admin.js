@@ -3,7 +3,7 @@ import {
   identityFields, linkBox,
   loginLabel, markClean, markDirty, mount, mountShell, pageHead, progress, securityCards, showError, showFieldErrors, showUpdateBar, startLive, statusPill,
   timeAgo, toast, uploadFile,
-} from './core.js?v=356a7b4f34';
+} from './core.js?v=96f3d53dec';
 
 let shell;
 let main;
@@ -647,6 +647,72 @@ function viewClients() {
   render();
 }
 
+// --- Проверка на фирмата в Търговския регистър и БУЛСТАТ ---
+
+const MATCH_LABEL = { true: 'Съвпада', false: 'Различно', null: 'Няма за сравнение' };
+
+function registerSource(title, source, rows) {
+  if (source.error) return h('p', { class: 'small register-source' }, h('strong', {}, `${title}: `), `няма отговор (${source.error}).`);
+  if (!source.found) return h('p', { class: 'small muted register-source' }, `${title}: няма вписване с този ЕИК.`);
+  const d = source.data;
+  return h('section', { class: 'register-source stack-tight' },
+    h('h3', { class: 'small' }, title, ' · ', h('a', { href: d.url, target: '_blank', rel: 'noopener noreferrer' }, 'официална справка')),
+    h('dl', { class: 'details details--stacked small' },
+      rows(d).filter(([, value]) => value).map(([label, value]) => [h('dt', {}, label), h('dd', {}, value)])));
+}
+
+const addressLine = (a) => a && [a.postalCode, a.city, a.street].filter(Boolean).join(', ');
+const peopleLine = (people) => people.map((p) => `${p.name} (${p.role})`).join('; ');
+
+function registersCard(url) {
+  const body = h('div', { class: 'stack-tight', 'aria-live': 'polite' },
+    h('p', { class: 'small muted' }, 'Сверява наименованието, състоянието, представляващия и седалището от профила с данните в регистрите. Проверката се записва в историята.'));
+  const run = async (fresh) => {
+    button.disabled = true;
+    button.textContent = 'Проверяваме…';
+    try {
+      const result = await api(`${url}/registers`, { method: 'POST', body: { fresh } });
+      markDirty(); // записът в историята не бива да изтрива резултата при опресняване на заден план
+      body.replaceChildren(...registersResult(result));
+      button.textContent = 'Проверете отново';
+    } catch (err) {
+      toast(err.message, 'error');
+      button.textContent = 'Проверете в регистрите';
+    }
+    button.disabled = false;
+  };
+  const button = h('button', { class: 'btn btn--ghost btn--small', type: 'button', onclick: () => run(button.textContent !== 'Проверете в регистрите') }, 'Проверете в регистрите');
+  return h('div', { class: 'card stack-tight' }, h('h2', { class: 'card__title' }, 'Търговски регистър и БУЛСТАТ'), body, button);
+}
+
+function registersResult(result) {
+  const s = result.summary;
+  const head = !s
+    ? h('div', { class: `alert ${result.complete ? 'alert--error' : 'alert--warn'}` },
+      result.complete ? 'Няма субект с този ЕИК в Търговския регистър и в БУЛСТАТ.' : 'Регистрите не отговориха. Опитайте отново след малко.')
+    : h('div', { class: `alert ${s.active === false ? 'alert--error' : 'alert--ok'}` }, h('strong', {}, s.name), h('div', { class: 'small' }, s.status));
+  const comparison = result.comparison?.length && h('table', { class: 'register-compare small' },
+    h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Профил'), h('th', {}, 'Регистър'))),
+    h('tbody', {}, result.comparison.map((row) => h('tr', { 'data-match': String(row.match) },
+      h('th', { scope: 'row' }, row.label, h('span', { class: 'register-compare__mark', title: MATCH_LABEL[row.match] }, row.match === false ? ' ✗' : row.match ? ' ✓' : '')),
+      h('td', {}, row.profile || '—'),
+      h('td', {}, row.register || '—')))));
+  return [
+    head,
+    comparison,
+    registerSource('Търговски регистър', result.tradeRegister, (d) => [
+      ['Правна форма', d.legalForm], ['Седалище', addressLine(d.address)], ['Представители', peopleLine(d.representatives)],
+      ['Начин на представляване', d.representation], ['Собственик', d.owners.join('; ')], ['Капитал', d.capital], ['Предмет на дейност', d.subject],
+      ['Имейл', d.address?.email], ['Телефон', d.address?.phone],
+    ]),
+    registerSource('Регистър БУЛСТАТ', result.bulstat, (d) => [
+      ['Вид', [d.kind, d.legalForm].filter(Boolean).join(', ')], ['Състояние', d.state], ['Адрес', addressLine(d.address)],
+      ['Управление', peopleLine(d.representatives)], ['Дейност', d.activity], ['Имейл', d.address?.email], ['Телефон', d.address?.phone],
+    ]),
+    h('p', { class: 'small muted' }, `Справка от ${formatTime(result.checkedAt)}. Данните се пазят до 12 часа; „Проверете отново“ ги изтегля наново.`),
+  ];
+}
+
 async function viewClient(id) {
   loading();
   const url = `/admin/clients/${encodeURIComponent(id)}`;
@@ -749,6 +815,7 @@ async function viewClient(id) {
           h('h2', { class: 'card__title' }, c.egnMasked ? 'ЕГН/ЛНЧ' : 'ЕГН/ЛНЧ на представляващия'),
           h('p', { class: 'row' }, egnValue, reveal),
           h('p', { class: 'small muted', style: 'margin-top:8px' }, 'Всеки преглед на пълното ЕГН се записва в историята.')),
+        isCompany && c.eik && registersCard(url),
         h('div', { class: 'card stack-tight' },
           h('h2', { class: 'card__title' }, 'Вход в портала'),
           h('p', { class: 'small' }, loginLabel(c)),

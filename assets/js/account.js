@@ -1,9 +1,9 @@
 import {
   api, canRefreshNow, CATEGORY_ICONS, confirmDialog, contactFields, copyButton, emptyState, fatal, field, formatDate, formatSize, formatTime, formValues, formView, h,
-  icon, identityFields, isShown, uploadFile,
+  icon, identityFields, isShown, registerLookup, uploadFile,
   loginLabel, markClean, mount, mountShell, pageHead, progress, securityCards, showError, showFieldErrors, showUpdateBar, startLive, statusPill, timeAgo,
   toast, tracker,
-} from './core.js?v=356a7b4f34';
+} from './core.js?v=96f3d53dec';
 
 let main;
 let state;
@@ -131,7 +131,7 @@ function blankForm(definition, client) {
 function declarationEditor(definition, client, data) {
   const root = h('div', { class: 'stack' });
 
-  const control = (f, row, name) => {
+  const control = (f, row, name, fields) => {
     const id = `f-${name}`;
     const hint = f.hint || (!f.required ? 'по желание' : '');
     const label = [f.label, hint && h('span', { class: 'field__hint' }, ` (${hint})`)];
@@ -155,19 +155,28 @@ function declarationEditor(definition, client, data) {
     }
     const types = { email: 'email', date: 'date' };
     const inputmode = { egn: 'numeric', eik: 'numeric', amount: 'decimal', percent: 'decimal' }[f.kind];
-    return h('div', { class: wrap },
-      h('label', { for: id }, label),
-      h('input', {
-        id, name, type: types[f.kind] || 'text', value: row[f.name] || '', inputmode,
-        maxlength: { egn: 10, eik: 13, currency: 3 }[f.kind] || f.max || 200,
-        autocomplete: f.kind === 'egn' ? 'off' : null,
-        placeholder: f.placeholder || (f.kind === 'egn' ? '10 цифри' : null),
-        oninput: (e) => { row[f.name] = e.target.value; },
-      }));
+    const input = h('input', {
+      id, name, type: types[f.kind] || 'text', value: row[f.name] || '', inputmode,
+      maxlength: { egn: 10, eik: 13, currency: 3 }[f.kind] || f.max || 200,
+      autocomplete: f.kind === 'egn' ? 'off' : null,
+      placeholder: f.placeholder || (f.kind === 'egn' ? '10 цифри' : null),
+      oninput: (e) => { row[f.name] = e.target.value; },
+    });
+    // До ЕИК: справка в регистрите и попълване на наименованието и правната форма в същия ред.
+    const legalForm = fields.find((x) => x.name === 'legalForm' && x.kind === 'choice');
+    const lookup = f.kind === 'eik' && registerLookup(input, {
+      fillLabel: 'Попълнете наименованието',
+      onFill: (summary) => {
+        if (fields.some((x) => x.name === 'companyName')) row.companyName = summary.name;
+        if (legalForm?.options.includes(summary.legalFormShort)) row.legalForm = summary.legalFormShort;
+        render(id);
+      },
+    });
+    return h('div', { class: wrap }, h('label', { for: id }, label), input, lookup);
   };
 
   const grid = (fields, row, prefix) => h('div', { class: 'form__grid' },
-    fields.filter((f) => isShown(f, row)).map((f) => control(f, row, `${prefix}.${f.name}`)));
+    fields.filter((f) => isShown(f, row)).map((f) => control(f, row, `${prefix}.${f.name}`, fields)));
 
   const section = (s) => {
     const key = `form.${s.name}`;
