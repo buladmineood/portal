@@ -430,7 +430,7 @@ export function registerLookup(input, { autoFill } = {}) {
       const { summary, complete } = await lookupRegisters(eik);
       if (current !== eik) return;
       if (!summary) {
-        note(complete ? 'Няма субект с този ЕИК в Търговския регистър и БУЛСТАТ. Проверете цифрите.' : 'Регистрите не отговарят в момента. Попълнете данните ръчно.');
+        note(complete ? 'Няма партида с този ЕИК в Търговския регистър и няма субект с този код в регистър БУЛСТАТ. Проверете цифрите.' : 'Регистрите не отговарят в момента. Попълнете данните ръчно.');
         return;
       }
       const warn = summary.active === false;
@@ -483,12 +483,15 @@ export function registerNameSearch(nameInput, eikInput) {
       const { tradeRegister, bulstat } = await searchRegisters(name);
       if (current !== name || eikInput.value.trim()) return;
       const seen = new Set();
-      const items = [...(tradeRegister.items || []), ...(bulstat.items || [])]
+      const items = [
+        ...(tradeRegister.items || []).map((x) => ({ ...x, code: 'ЕИК' })),
+        ...(bulstat.items || []).map((x) => ({ ...x, code: 'код по БУЛСТАТ' })),
+      ]
         .filter((x) => x.eik && !seen.has(x.eik) && seen.add(x.eik)).slice(0, NAME_SUGGESTIONS);
       if (!items.length) return;
       const total = (tradeRegister.total || 0) + (bulstat.total || 0);
       box.replaceChildren(h('div', { class: 'register-suggest' },
-        h('p', { class: 'small muted' }, 'Намерени в регистрите: изберете фирмата, за да попълним ЕИК и данните.'),
+        h('p', { class: 'small muted' }, 'Намерени в регистрите: изберете, за да попълним ЕИК/код по БУЛСТАТ и данните.'),
         h('ul', { class: 'register-suggest__list' }, items.map((x) => h('li', {},
           h('button', {
             type: 'button', class: 'register-suggest__item',
@@ -500,7 +503,7 @@ export function registerNameSearch(nameInput, eikInput) {
               eikInput.dispatchEvent(new Event('input', { bubbles: true }));
               eikInput.dispatchEvent(new Event('blur'));
             },
-          }, h('span', {}, x.name), h('span', { class: 'small muted' }, `ЕИК ${x.eik}`))))),
+          }, h('span', {}, x.name), h('span', { class: 'small muted' }, `${x.code} ${x.eik}`))))),
         total > items.length && h('p', { class: 'small muted' }, `Показани са първите ${items.length} от ${total}. Уточнете наименованието.`)));
     } catch {
       box.replaceChildren(); // търсенето е помощ: при грешка формата остава за ръчно попълване

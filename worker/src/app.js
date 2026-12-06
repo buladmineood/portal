@@ -883,7 +883,7 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     const comparison = compareWithClient(client, result);
     const mismatches = comparison.filter((row) => row.match === false).map((row) => row.label);
     let outcome;
-    if (!result.summary) outcome = result.complete ? 'ЕИК не е намерен' : 'регистрите не отговориха';
+    if (!result.summary) outcome = result.complete ? 'няма партида с този ЕИК и субект с този код по БУЛСТАТ' : 'регистрите не отговориха';
     else outcome = mismatches.length ? `разлики: ${mismatches.join(', ')}` : 'данните съвпадат';
     await addEvent({
       requestId: id,
