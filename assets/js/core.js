@@ -308,13 +308,125 @@ export async function uploadFile(path, file) {
 
 export const formatSize = (bytes) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
 
+// --- Търговски регистър и БУЛСТАТ ---
+
+// Същата проверка на контролните цифри като в сървъра, за да не се правят справки с грешен ЕИК.
+export function isValidEik(eik) {
+  if (!/^(\d{9}|\d{13})$/.test(eik)) return false;
+  const d = [...eik].map(Number);
+  const check = (weights, offset = 0) => weights.reduce((sum, w, i) => sum + w * d[i + offset], 0) % 11;
+  let ninth = check([1, 2, 3, 4, 5, 6, 7, 8]);
+  if (ninth === 10) ninth = check([3, 4, 5, 6, 7, 8, 9, 10]) % 10;
+  if (ninth !== d[8]) return false;
+  if (eik.length === 9) return true;
+  let last = check([2, 7, 3, 5], 8);
+  if (last === 10) last = check([4, 9, 5, 7], 8) % 10;
+  return last === d[12];
+}
+
+const registerResults = new Map();
+export function lookupRegisters(eik) {
+  if (!registerResults.has(eik)) {
+    registerResults.set(eik, api(`/registers/${eik}`).catch((err) => {
+      registerResults.delete(eik);
+      throw err;
+    }));
+  }
+  return registerResults.get(eik);
+}
+
+// „ИВАН ПЕТРОВ ИВАНОВ“ -> „Иван Петров Иванов“; смесено изписване остава както е.
+const titleCase = (s) => (s === s.toLocaleUpperCase('bg')
+  ? s.toLocaleLowerCase('bg').replace(/(^|[\s-])(\p{L})/gu, (_, sep, ch) => sep + ch.toLocaleUpperCase('bg'))
+  : s);
+
+// Попълва полетата на фирмата и адреса на седалището. Областта и общината се вземат от справочника по населено място и п.к.
+export async function fillFromRegister(form, summary) {
+  const set = (name, value) => {
+    const el = form.elements[name];
+    if (!el || el.disabled || !value) return;
+    el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  set('companyName', summary.name);
+  const rep = summary.representatives[0];
+  if (rep) {
+    set('representative', titleCase(rep.name));
+    set('representativeRole', rep.role);
+  }
+  const a = summary.address;
+  if (!a) return;
+  set('city', a.city);
+  set('address', a.street);
+  const places = await loadPlaces();
+  const key = lower(a.city);
+  const place = places?.places.find((p) => p.key === key && a.postalCode && p.codes.includes(a.postalCode))
+    || places?.places.find((p) => p.key === key && (!a.region || p.region === a.region));
+  set('postalCode', a.postalCode || place?.codes[0]);
+  const region = form.elements.region;
+  if (place && region && !region.disabled) {
+    region.value = place.region;
+    region.dispatchEvent(new Event('change'));
+    form.elements.municipality.value = place.municipality;
+  }
+}
+
+// Справка под полето за ЕИК. onFill получава обобщението от регистрите, когато потребителят натисне бутона.
+export function registerLookup(input, { fillLabel = 'Попълнете данните от регистъра', onFill } = {}) {
+  const box = h('div', { class: 'register-hint', 'aria-live': 'polite' });
+  const note = (text) => box.replaceChildren(h('p', { class: 'small muted' }, text));
+  let current = input.value.trim(); // вече запазен ЕИК не се проверява при всяко отваряне
+  let timer;
+  async function check() {
+    const eik = input.value.trim();
+    if (eik === current) return;
+    current = eik;
+    box.replaceChildren();
+    if (!isValidEik(eik)) return;
+    note('Проверяваме в Търговския регистър и БУЛСТАТ…');
+    try {
+      const { summary, complete } = await lookupRegisters(eik);
+      if (current !== eik) return;
+      if (!summary) {
+        note(complete ? 'Няма субект с този ЕИК в Търговския регистър и БУЛСТАТ. Проверете цифрите.' : 'Регистрите не отговарят в момента. Попълнете данните ръчно.');
+        return;
+      }
+      const warn = summary.active === false;
+      const fill = onFill && h('button', {
+        type: 'button', class: 'link-btn small',
+        onclick: async () => {
+          await onFill(summary);
+          fill.replaceWith(h('span', { class: 'small' }, 'Попълнено. Проверете данните, преди да запазите.'));
+        },
+      }, fillLabel);
+      box.replaceChildren(h('div', { class: `register-hint__card${warn ? ' is-warn' : ''}` },
+        icon(warn ? 'alert' : 'check', 18),
+        h('div', { class: 'register-hint__text' },
+          h('strong', {}, summary.name),
+          h('span', { class: 'small muted' }, `${summary.status} · ${summary.source}`),
+          fill)));
+    } catch (err) {
+      if (current === eik) note(err.message);
+    }
+  }
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(check, 500);
+  });
+  input.addEventListener('blur', check);
+  return box;
+}
+
 // Полетата за самоличност, общи за регистрация, профил и редакция от оператор.
 export function identityFields(kind, c = {}) {
   const identityHint = (masked) => (masked ? 'празно: без промяна' : 'за някои услуги е задължително');
   if (kind === 'company') {
+    const eik = field({ name: 'eik', label: 'ЕИК/БУЛСТАТ', value: c.eik, inputmode: 'numeric', maxlength: 13, placeholder: '9 или 13 цифри' });
+    const eikInput = eik.querySelector('input');
+    eik.append(registerLookup(eikInput, { onFill: (summary) => fillFromRegister(eikInput.form, summary) }));
     return h('div', { class: 'form__grid', 'data-kind': 'company' },
       field({ name: 'companyName', label: 'Наименование на фирмата', value: c.companyName, autocomplete: 'organization', maxlength: 200, wrapClass: 'full' }),
-      field({ name: 'eik', label: 'ЕИК/БУЛСТАТ', value: c.eik, inputmode: 'numeric', maxlength: 13, placeholder: '9 или 13 цифри' }),
+      eik,
       field({ name: 'vatNumber', label: 'ДДС номер', hint: 'ако има', value: c.vatNumber, maxlength: 12, placeholder: 'BG123456789' }),
       field({ name: 'representative', label: 'Представляващ', value: c.representative, maxlength: 160 }),
       field({ name: 'representativeRole', label: 'Длъжност', hint: 'например управител', value: c.representativeRole, maxlength: 100 }),

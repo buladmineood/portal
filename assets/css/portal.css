@@ -648,3 +648,19 @@ td a:hover { text-decoration: underline; }
 .form-view h3 { margin-bottom: 8px; }
 .form-view section + section { padding-top: 14px; border-top: 1px solid var(--line); }
 .form-view__row + .form-view__row { margin-top: 12px; }
+
+/* Справка в Търговския регистър и БУЛСТАТ */
+.register-hint { margin-top: 6px; }
+.register-hint__card { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--ok-line); border-radius: 8px; background: var(--ok-bg); color: var(--ok); }
+.register-hint__card.is-warn { border-color: var(--err-line); background: var(--err-bg); color: var(--error); }
+.register-hint__card svg { flex: none; margin-top: 2px; }
+.register-hint__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; color: var(--ink); }
+.register-hint__text strong { overflow-wrap: anywhere; }
+.register-compare { width: 100%; border-collapse: collapse; }
+.register-compare th, .register-compare td { padding: 6px 4px; border-top: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.register-compare thead th { border-top: 0; font-weight: 600; color: var(--ink-2); }
+.register-compare tbody th { font-weight: 600; white-space: nowrap; }
+.register-compare [data-match='false'] td { color: var(--error); }
+.register-compare [data-match='false'] .register-compare__mark { color: var(--error); }
+.register-compare [data-match='true'] .register-compare__mark { color: var(--ok); }
+.register-source { padding-top: 10px; border-top: 1px solid var(--line); }

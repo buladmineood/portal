@@ -9,9 +9,10 @@ import {
   ALLOWED_LABEL, cleanFileName, contentDisposition, detectFileType, MAX_FILE_BYTES, MAX_FILES_PER_DOCUMENT,
 } from './files.js';
 import { beginLogin, completeLogin, isProvider } from './oauth.js';
+import { compareWithClient, lookupEik } from './registers.js';
 import schema from './schema.json' with { type: 'json' };
 import {
-  clean, displayName, isValidEgnOrLnch, isValidEmail, maskEgn, maskFormData, passwordError, validateForm, validateRegistration,
+  clean, displayName, isValidEgnOrLnch, isValidEik, isValidEmail, maskEgn, maskFormData, passwordError, validateForm, validateRegistration,
 } from './validate.js';
 
 export const SESSION_COOKIE = '__Host-ba_session';
@@ -821,6 +822,42 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       'Редактирани данни',
     );
     return json({ client: publicClient(next) });
+  }
+
+  // --- Справки в Търговския регистър и БУЛСТАТ ---
+
+  // Клиентът вижда само обобщението, с което попълва формите; операторът вижда и двата източника.
+  async function registerLookup(request, eik) {
+    const session = await requireSession(request);
+    await rateLimit(request, 'registers');
+    if (!isValidEik(eik)) throw new HttpError(422, 'Този ЕИК/БУЛСТАТ не е валиден. Проверете цифрите.', { eik: 'Невалиден ЕИК/БУЛСТАТ.' });
+    const result = await lookupEik(eik, { fetchImpl, now });
+    if (findOperator(session)) return json(result);
+    const { summary, complete, checkedAt } = result;
+    return json({ eik, checkedAt, complete, summary });
+  }
+
+  // Сверява данните на фирмата с регистрите и оставя запис в историята на клиента.
+  async function adminCheckClientRegisters(request, id) {
+    const operator = requireOperator(await requireSession(request));
+    const [client] = await store.find('clients', 'id', id);
+    if (!client) throw new HttpError(404, 'Клиентът не е намерен.');
+    if (!client.companyName || !isValidEik(client.eik)) throw new HttpError(422, 'Клиентът няма валиден ЕИК/БУЛСТАТ.');
+    const body = await readBody(request);
+    const result = await lookupEik(client.eik, { fetchImpl, now, fresh: body.fresh === true });
+    const comparison = compareWithClient(client, result);
+    const mismatches = comparison.filter((row) => row.match === false).map((row) => row.label);
+    let outcome;
+    if (!result.summary) outcome = result.complete ? 'ЕИК не е намерен' : 'регистрите не отговориха';
+    else outcome = mismatches.length ? `разлики: ${mismatches.join(', ')}` : 'данните съвпадат';
+    await addEvent({
+      requestId: id,
+      actorType: 'Оператор',
+      actorName: operator.fullName || operator.id,
+      action: `Проверка в Търговския регистър и БУЛСТАТ: ${outcome}`,
+      visibility: 'Вътрешно',
+    });
+    return json({ ...result, comparison });
   }
 
   // --- Клиент ---
@@ -1758,6 +1795,8 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       if (method === 'PATCH') return adminUpdateClient(request, m[1]);
     }
     if (method === 'POST' && (m = path.match(/^\/api\/admin\/clients\/([\w-]{1,60})\/egn$/))) return adminRevealEgn(request, m[1]);
+    if (method === 'POST' && (m = path.match(/^\/api\/admin\/clients\/([\w-]{1,60})\/registers$/))) return adminCheckClientRegisters(request, m[1]);
+    if (method === 'GET' && (m = path.match(/^\/api\/registers\/(\d{9}|\d{13})$/))) return registerLookup(request, m[1]);
     if (method === 'GET' && (m = path.match(/^\/api\/auth\/(\w+)\/start$/)) && isProvider(m[1])) return authStart(m[1]);
     if (method === 'GET' && (m = path.match(/^\/api\/auth\/(\w+)\/callback$/)) && isProvider(m[1])) return authCallback(request, m[1], url);
     // Всичко, което проверява пароли, кодове или линкове, минава през ограничението на опитите.
