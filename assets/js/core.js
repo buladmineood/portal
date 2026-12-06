@@ -454,6 +454,68 @@ export function registerLookup(input, { autoFill } = {}) {
   return box;
 }
 
+const nameSearches = new Map();
+export function searchRegisters(name) {
+  const key = name.toLocaleLowerCase('bg');
+  if (!nameSearches.has(key)) {
+    nameSearches.set(key, api(`/registers/search?name=${encodeURIComponent(name)}`).catch((err) => {
+      nameSearches.delete(key);
+      throw err;
+    }));
+  }
+  return nameSearches.get(key);
+}
+
+// Без ЕИК: по въведеното наименование се предлагат съвпаденията от Търговския регистър и БУЛСТАТ.
+// Изборът вписва наименованието и ЕИК, а справката по ЕИК попълва останалото.
+const NAME_SUGGESTIONS = 6;
+export function registerNameSearch(nameInput, eikInput) {
+  const box = h('div', { class: 'register-hint', 'aria-live': 'polite' });
+  let current = '';
+  let timer;
+  async function search() {
+    const name = nameInput.value.trim();
+    if (name === current) return;
+    current = name;
+    box.replaceChildren();
+    if (eikInput.value.trim() || name.replace(/[^\p{L}\p{N}]/gu, '').length < 3) return;
+    try {
+      const { tradeRegister, bulstat } = await searchRegisters(name);
+      if (current !== name || eikInput.value.trim()) return;
+      const seen = new Set();
+      const items = [...(tradeRegister.items || []), ...(bulstat.items || [])]
+        .filter((x) => x.eik && !seen.has(x.eik) && seen.add(x.eik)).slice(0, NAME_SUGGESTIONS);
+      if (!items.length) return;
+      const total = (tradeRegister.total || 0) + (bulstat.total || 0);
+      box.replaceChildren(h('div', { class: 'register-suggest' },
+        h('p', { class: 'small muted' }, 'Намерени в регистрите: изберете фирмата, за да попълним ЕИК и данните.'),
+        h('ul', { class: 'register-suggest__list' }, items.map((x) => h('li', {},
+          h('button', {
+            type: 'button', class: 'register-suggest__item',
+            onclick: () => {
+              nameInput.value = x.name;
+              eikInput.value = x.eik;
+              current = x.name;
+              box.replaceChildren();
+              eikInput.dispatchEvent(new Event('input', { bubbles: true }));
+              eikInput.dispatchEvent(new Event('blur'));
+            },
+          }, h('span', {}, x.name), h('span', { class: 'small muted' }, `ЕИК ${x.eik}`))))),
+        total > items.length && h('p', { class: 'small muted' }, `Показани са първите ${items.length} от ${total}. Уточнете наименованието.`)));
+    } catch {
+      box.replaceChildren(); // търсенето е помощ: при грешка формата остава за ръчно попълване
+    }
+  }
+  nameInput.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(search, 700);
+  });
+  eikInput.addEventListener('input', () => {
+    if (eikInput.value.trim()) box.replaceChildren();
+  });
+  return box;
+}
+
 // Полетата за самоличност, общи за регистрация, профил и редакция от оператор.
 export function identityFields(kind, c = {}) {
   const identityHint = (masked) => (masked ? 'празно: без промяна' : 'за някои услуги е задължително');
@@ -461,8 +523,13 @@ export function identityFields(kind, c = {}) {
     const eik = field({ name: 'eik', label: 'ЕИК/БУЛСТАТ', value: c.eik, inputmode: 'numeric', maxlength: 13, placeholder: '9 или 13 цифри' });
     const eikInput = eik.querySelector('input');
     eik.append(registerLookup(eikInput, { autoFill: (summary, options) => fillFromRegister(eikInput.form, summary, options) }));
+    const companyName = field({
+      name: 'companyName', label: 'Наименование на фирмата', hint: 'без ЕИК: потърсете по наименование',
+      value: c.companyName, autocomplete: 'organization', maxlength: 200, wrapClass: 'full',
+    });
+    companyName.append(registerNameSearch(companyName.querySelector('input'), eikInput));
     return h('div', { class: 'form__grid', 'data-kind': 'company' },
-      field({ name: 'companyName', label: 'Наименование на фирмата', value: c.companyName, autocomplete: 'organization', maxlength: 200, wrapClass: 'full' }),
+      companyName,
       eik,
       field({ name: 'vatNumber', label: 'ДДС номер', hint: 'ако има', value: c.vatNumber, maxlength: 12, placeholder: 'BG123456789' }),
       field({ name: 'representative', label: 'Представляващ', value: c.representative, maxlength: 160 }),

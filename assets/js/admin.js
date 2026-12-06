@@ -1,9 +1,9 @@
 import {
   api, canRefreshNow, confirmDialog, contactFields, copyButton, emptyState, fatal, formatDate, formatSize, formatTime, formDialog, formValues, formView, h, icon,
-  identityFields, linkBox,
+  field, identityFields, linkBox,
   loginLabel, markClean, markDirty, mount, mountShell, pageHead, progress, securityCards, showError, showFieldErrors, showUpdateBar, startLive, statusPill,
   timeAgo, toast, uploadFile,
-} from './core.js?v=08f8e52da4';
+} from './core.js?v=61db778734';
 
 let shell;
 let main;
@@ -731,8 +731,187 @@ function registersResult(result) {
       ['Вид', [d.kind, d.legalForm].filter(Boolean).join(', ')], ['Състояние', d.state], ['Адрес', addressLine(d.address)],
       ['Управление', peopleLine(d.representatives)], ['Дейност', d.activity], ['Имейл', d.address?.email], ['Телефон', d.address?.phone],
     ]),
+    participationSection(result.participation),
     h('p', { class: 'small muted' }, `Справка от ${formatTime(result.checkedAt)}. Данните се пазят до 12 часа.`),
   ];
+}
+
+const externalLink = (url, text) => (url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, text) : text);
+
+// Организации от Търговския регистър: наименование, роли на лицето/фирмата, особено състояние.
+const orgItems = (items) => h('ul', { class: 'register-list small' }, items.map((o) => h('li', {},
+  h('span', { class: 'register-list__main' },
+    externalLink(o.url, o.name || o.eik),
+    h('span', { class: 'muted' }, [o.roles.join(', '), o.flag].filter(Boolean).join(' · '))),
+  h('span', { class: 'muted' }, `ЕИК ${o.eik}`))));
+
+function participationSection(p) {
+  if (!p) return null;
+  if (p.error) return h('p', { class: 'small register-source' }, h('strong', {}, 'Участие в други организации: '), `няма отговор (${p.error}).`);
+  if (!p.items.length) return null;
+  return h('section', { class: 'register-source stack-tight' },
+    h('h3', { class: 'small' }, `Участва в други организации (${p.items.length})`),
+    h('p', { class: 'small muted' }, 'Като собственик, съдружник, член на органи и др., по Търговския регистър и регистъра на ЮЛНЦ.'),
+    orgItems(p.items));
+}
+
+// --- Проверки в регистрите: по ЕИК, по наименование и участие на физическо лице ---
+
+const REGISTER_MODES = [['eik', 'По ЕИК/БУЛСТАТ'], ['name', 'По наименование'], ['person', 'Физическо лице']];
+let registerMode = 'eik';
+
+const sourceError = (title, source) => source.error && h('div', { class: 'alert alert--warn' }, `${title}: няма отговор (${source.error}).`);
+const moreNote = (source) => source.total > source.items.length && h('p', { class: 'small muted' }, `Показани са ${source.items.length} от ${source.total}. Уточнете търсенето.`);
+
+function viewRegisters() {
+  const results = h('div', { class: 'stack', 'aria-live': 'polite' });
+  const formBox = h('div', {});
+  const tabs = h('div', { class: 'register-tabs', role: 'tablist' });
+
+  async function run(form, button, task) {
+    const label = button.textContent;
+    button.disabled = true;
+    button.textContent = 'Проверяваме…';
+    showFieldErrors(form, {});
+    results.replaceChildren(h('p', { class: 'small muted' }, 'Извличаме данните от регистрите…'));
+    try {
+      results.replaceChildren(...[await task()].flat().filter(Boolean));
+    } catch (err) {
+      if (err.fields) showFieldErrors(form, err.fields);
+      showError(results, err.message);
+    }
+    button.textContent = label;
+    button.disabled = false;
+  }
+
+  async function checkEik(eik) {
+    const result = await api(`/registers/${encodeURIComponent(eik)}`);
+    return h('div', { class: 'card stack-tight' }, registersResult(result));
+  }
+
+  function eikForm(value = '') {
+    const button = h('button', { class: 'btn', type: 'submit' }, icon('search', 16), 'Проверете');
+    const form = h('form', {
+      class: 'form card stack-tight', novalidate: true,
+      onsubmit: (e) => {
+        e.preventDefault();
+        const eik = form.elements.eik.value.replace(/\D/g, '');
+        if (!/^(\d{9}|\d{13})$/.test(eik)) return showFieldErrors(form, { eik: 'Въведете ЕИК/БУЛСТАТ от 9 или 13 цифри.' });
+        run(form, button, () => checkEik(eik));
+      },
+    },
+    h('div', { class: 'form__grid' },
+      field({ name: 'eik', label: 'ЕИК/БУЛСТАТ', value, inputmode: 'numeric', maxlength: 13, placeholder: '9 или 13 цифри' })),
+    h('p', { class: 'small muted' }, 'Търговски регистър, регистър на ЮЛНЦ и регистър БУЛСТАТ: наименование, състояние, седалище, представители, собственици и участие в други организации.'),
+    h('div', {}, button));
+    return form;
+  }
+
+  function nameResults(r) {
+    const pick = (eik) => h('button', {
+      type: 'button', class: 'btn btn--ghost btn--small',
+      onclick: () => select('eik', eik),
+    }, 'Проверете');
+    const list = (items) => h('ul', { class: 'register-list small' }, items.map((x) => h('li', {},
+      h('span', { class: 'register-list__main' }, externalLink(x.url, x.name), h('span', { class: 'muted' }, [x.eik ? `ЕИК ${x.eik}` : 'без ЕИК', x.oldCodes && `стари кодове: ${x.oldCodes}`].filter(Boolean).join(' · '))),
+      x.eik && pick(x.eik))));
+    const section = (title, source, empty) => h('div', { class: 'card stack-tight' },
+      h('h2', { class: 'card__title' }, title),
+      sourceError(title, source) || (source.items.length ? [list(source.items), moreNote(source)] : h('p', { class: 'small muted' }, empty)));
+    return [
+      section('Търговски регистър и регистър на ЮЛНЦ', r.tradeRegister, 'Няма съвпадения.'),
+      section('Регистър БУЛСТАТ', r.bulstat, 'Няма съвпадения. Търговците от Търговския регистър обикновено ги няма тук: търси се по пълното наименование.'),
+      h('p', { class: 'small muted' }, `Справка от ${formatTime(r.checkedAt)}. Резултатите се пазят до 12 часа.`),
+    ];
+  }
+
+  function nameForm() {
+    const button = h('button', { class: 'btn', type: 'submit' }, icon('search', 16), 'Търсете');
+    const form = h('form', {
+      class: 'form card stack-tight', novalidate: true,
+      onsubmit: (e) => {
+        e.preventDefault();
+        const name = form.elements.name.value.trim();
+        if (name.replace(/[^\p{L}\p{N}]/gu, '').length < 3) return showFieldErrors(form, { name: 'Въведете поне 3 букви или цифри.' });
+        run(form, button, async () => nameResults(await api(`/registers/search?name=${encodeURIComponent(name)}`)));
+      },
+    },
+    h('div', { class: 'form__grid' }, field({ name: 'name', label: 'Наименование или част от него', maxlength: 120, wrapClass: 'full' })),
+    h('div', {}, button));
+    return form;
+  }
+
+  function personResults(r) {
+    const tr = r.tradeRegister;
+    const bs = r.bulstat;
+    const trCard = h('div', { class: 'card stack-tight' },
+      h('h2', { class: 'card__title' }, 'Търговски регистър и регистър на ЮЛНЦ'),
+      sourceError('Търговски регистър', tr) || (tr.items.length
+        ? [
+          ...tr.items.map((p) => h('section', { class: 'register-source stack-tight' },
+            h('h3', { class: 'small' }, p.name),
+            p.error ? h('p', { class: 'small' }, `Няма отговор (${p.error}).`)
+              : p.orgs.length ? orgItems(p.orgs) : h('p', { class: 'small muted' }, 'Не е вписан в партиди.'))),
+          tr.total > tr.items.length && h('p', { class: 'small muted' }, `Показани са ${tr.items.length} от ${tr.total} съвпадения. Уточнете с ЕГН.`),
+        ]
+        : h('p', { class: 'small muted' }, 'Няма вписано лице с тези данни.')));
+    const relation = (x) => h('li', { class: x.active ? '' : 'is-past' },
+      h('span', { class: 'register-list__main' },
+        x.eik ? externalLink(`https://reports.bulstat.bg/bulstat-ireports/preview?__report=${encodeURIComponent('https://reports.bulstat.bg/bulstat-ireports/v_rpt1.rptdesign')}&__format=html&__locale=bg&uic=${x.eik}`, x.name) : x.name,
+        h('span', { class: 'muted' }, [x.position, x.role, x.body, x.represents && `представлява: ${x.represents}`].filter(Boolean).join(' · '))),
+      h('span', { class: 'muted' }, [x.eik && `ЕИК ${x.eik}`, `${x.from || '…'} – ${x.to || 'досега'}`].filter(Boolean).join(' · ')));
+    const bsCard = h('div', { class: 'card stack-tight' },
+      h('h2', { class: 'card__title' }, 'Регистър БУЛСТАТ'),
+      sourceError('Регистър БУЛСТАТ', bs) || (bs.items.length
+        ? [
+          ...bs.items.map((p) => h('section', { class: 'register-source stack-tight' },
+            h('h3', { class: 'small' }, externalLink(p.url, p.name), p.birthDate && h('span', { class: 'muted' }, ` · роден(а) ${p.birthDate}`)),
+            p.error ? h('p', { class: 'small' }, `Няма отговор (${p.error}).`)
+              : p.groups.length ? p.groups.map((g) => [h('p', { class: 'small muted' }, g.title), h('ul', { class: 'register-list small' }, g.rows.map(relation))])
+                : h('p', { class: 'small muted' }, 'Не участва в управлението на субекти.'))),
+          moreNote(bs),
+        ]
+        : h('p', { class: 'small muted' }, 'Няма лице с тези данни.')));
+    return [trCard, bsCard,
+      h('p', { class: 'small muted' }, `Справка от ${formatTime(r.checkedAt)}. ${r.egnGiven ? 'ЕГН/ЛНЧ е използван само за справката и не е записан. ' : ''}Проверката не се записва.`)];
+  }
+
+  function personForm() {
+    const button = h('button', { class: 'btn', type: 'submit' }, icon('search', 16), 'Проверете');
+    const form = h('form', {
+      class: 'form card stack-tight', novalidate: true, autocomplete: 'off',
+      onsubmit: (e) => {
+        e.preventDefault();
+        const { name, egn, birthDate, history } = form.elements;
+        const body = { name: name.value.trim(), egn: egn.value.replace(/\D/g, ''), birthDate: birthDate.value, history: history.checked };
+        if (!body.name && !body.egn) return showFieldErrors(form, { name: 'Въведете име или ЕГН/ЛНЧ.' });
+        run(form, button, async () => personResults(await api('/admin/registers/person', { method: 'POST', body })));
+      },
+    },
+    h('div', { class: 'form__grid' },
+      field({ name: 'name', label: 'Име и фамилия', hint: 'на кирилица, поне две имена', maxlength: 120, wrapClass: 'full' }),
+      field({ name: 'egn', label: 'ЕГН или ЛНЧ', hint: 'по желание, за точно съвпадение', inputmode: 'numeric', autocomplete: 'off', maxlength: 10 }),
+      field({ name: 'birthDate', label: 'Дата на раждане', hint: 'по желание, за БУЛСТАТ', type: 'date' })),
+    h('label', { class: 'check small' }, h('input', { type: 'checkbox', name: 'history' }), h('span', {}, 'Включително минали участия (Търговски регистър)')),
+    h('p', { class: 'small muted' }, 'В кои дружества и организации лицето е управител, представител, съдружник, собственик или член на органи. ЕГН се изпраща само към регистрите и не се записва.'),
+    h('div', {}, button));
+    return form;
+  }
+
+  function select(mode, eik) {
+    registerMode = mode;
+    tabs.replaceChildren(...REGISTER_MODES.map(([key, label]) => h('button', {
+      type: 'button', role: 'tab', class: 'btn btn--ghost btn--small', 'aria-selected': String(key === mode),
+      onclick: () => select(key),
+    }, label)));
+    const form = mode === 'name' ? nameForm() : mode === 'person' ? personForm() : eikForm(eik);
+    formBox.replaceChildren(form);
+    results.replaceChildren();
+    if (eik) form.requestSubmit();
+  }
+
+  page(pageHead('Проверки в регистрите', 'Търговски регистър, регистър на ЮЛНЦ и регистър БУЛСТАТ'), tabs, formBox, results);
+  select(registerMode);
 }
 
 async function viewClient(id) {
@@ -1214,6 +1393,7 @@ async function route() {
     if (path === '/requests') viewRequests(!silent && queryText !== undefined ? new URLSearchParams(queryText) : null);
     else if (path === '/clients') viewClients();
     else if (path === '/changes') viewChanges();
+    else if (path === '/registers') viewRegisters();
     else if (path === '/privacy' && data.privacy) viewPrivacyRequests();
     else if (path === '/operators' && data.team) viewOperators();
     else if (path === '/settings' && data.team) viewSettings();
@@ -1265,7 +1445,7 @@ async function liveTick() {
   if (arrivals.length) toast(arrivals.length === 1 ? `Нова заявка: ${arrivals[0].service}` : `Нови заявки: ${arrivals.length}`);
 
   const changed = url ? detailChanged : overviewChanged;
-  if (!changed || path === '/me') return;
+  if (!changed || path === '/me' || path === '/registers') return; // не изтрива въведеното и резултатите от справката
   if (canRefreshNow()) await rerender();
   else showUpdateBar(rerender);
 }
@@ -1290,6 +1470,7 @@ async function init() {
       { key: 'home', href: '#/', label: 'Табло', icon: 'home', match: /^\/$/ },
       { key: 'requests', href: '#/requests?all=1', label: 'Заявки', icon: 'inbox', match: /^\/(requests|r\/.*)$/ },
       { key: 'clients', href: '#/clients', label: 'Клиенти', icon: 'users', match: /^\/(clients|c\/.*)$/ },
+      { key: 'registers', href: '#/registers', label: 'Регистри', icon: 'search', match: /^\/registers$/ },
       { key: 'changes', href: '#/changes', label: 'Промени', icon: 'check', match: /^\/changes$/ },
       ...(isAdmin() ? [
         { key: 'privacy', href: '#/privacy', label: 'Лични данни', icon: 'shield', match: /^\/privacy$/ },

@@ -665,3 +665,16 @@ td a:hover { text-decoration: underline; }
 .register-compare [data-match='true'] .register-compare__mark { color: var(--ok); }
 .register-source { padding-top: 10px; border-top: 1px solid var(--line); }
 .register-hint__fill { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.register-suggest { display: flex; flex-direction: column; gap: 6px; }
+.register-suggest__list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.register-suggest__list li + li { border-top: 1px solid var(--line); }
+.register-suggest__item { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 8px 10px; border: 0; background: none; font: inherit; color: var(--ink); text-align: left; cursor: pointer; }
+.register-suggest__item:hover, .register-suggest__item:focus-visible { background: var(--ok-bg); }
+.register-suggest__item span:first-child { overflow-wrap: anywhere; }
+.register-suggest__item span:last-child { flex: none; white-space: nowrap; }
+.register-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.register-tabs [aria-selected='true'] { background: var(--ink); color: var(--bg, #fff); border-color: var(--ink); }
+.register-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.register-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.register-list li.is-past { color: var(--ink-2); }
+.register-list__main { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }

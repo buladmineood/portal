@@ -1,4 +1,4 @@
-import { api, showError, showFieldErrors } from './core.js?v=08f8e52da4';
+import { api, showError, showFieldErrors } from './core.js?v=61db778734';
 
 const form = document.getElementById('password-form');
 const alert = document.getElementById('form-alert');
