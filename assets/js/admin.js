@@ -3,7 +3,7 @@ import {
   field, identityFields, linkBox,
   loginLabel, markClean, markDirty, mount, mountShell, pageHead, progress, securityCards, showError, showFieldErrors, showUpdateBar, startLive, statusPill,
   timeAgo, toast, uploadFile,
-} from './core.js?v=61db778734';
+} from './core.js?v=be2e7142cd';
 
 let shell;
 let main;
@@ -651,9 +651,9 @@ function viewClients() {
 
 const MATCH_LABEL = { true: 'Съвпада', false: 'Различно', null: 'Няма за сравнение' };
 
-function registerSource(title, source, rows) {
+function registerSource(title, source, rows, missing) {
   if (source.error) return h('p', { class: 'small register-source' }, h('strong', {}, `${title}: `), `няма отговор (${source.error}).`);
-  if (!source.found) return h('p', { class: 'small muted register-source' }, `${title}: няма вписване с този ЕИК.`);
+  if (!source.found) return h('p', { class: 'small muted register-source' }, `${title}: ${missing}`);
   const d = source.data;
   return h('section', { class: 'register-source stack-tight' },
     h('h3', { class: 'small' }, title, ' · ', h('a', { href: d.url, target: '_blank', rel: 'noopener noreferrer' }, 'официална справка')),
@@ -711,7 +711,7 @@ function registersResult(result) {
   const s = result.summary;
   const head = !s
     ? h('div', { class: `alert ${result.complete ? 'alert--error' : 'alert--warn'}` },
-      result.complete ? 'Няма субект с този ЕИК в Търговския регистър и в БУЛСТАТ.' : 'Регистрите не отговориха. Опитайте отново след малко.')
+      result.complete ? 'Няма партида с този ЕИК в Търговския регистър и няма субект с този код в регистър БУЛСТАТ.' : 'Регистрите не отговориха. Опитайте отново след малко.')
     : h('div', { class: `alert ${s.active === false ? 'alert--error' : 'alert--ok'}` }, h('strong', {}, s.name), h('div', { class: 'small' }, s.status));
   const comparison = result.comparison?.length && h('table', { class: 'register-compare small' },
     h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Профил'), h('th', {}, 'Регистър'))),
@@ -726,11 +726,11 @@ function registersResult(result) {
       ['Правна форма', d.legalForm], ['Седалище', addressLine(d.address)], ['Представители', peopleLine(d.representatives)],
       ['Начин на представляване', d.representation], ['Собственик', d.owners.join('; ')], ['Капитал', d.capital], ['Предмет на дейност', d.subject],
       ['Имейл', d.address?.email], ['Телефон', d.address?.phone],
-    ]),
+    ], 'няма партида с този ЕИК.'),
     registerSource('Регистър БУЛСТАТ', result.bulstat, (d) => [
       ['Вид', [d.kind, d.legalForm].filter(Boolean).join(', ')], ['Състояние', d.state], ['Адрес', addressLine(d.address)],
       ['Управление', peopleLine(d.representatives)], ['Дейност', d.activity], ['Имейл', d.address?.email], ['Телефон', d.address?.phone],
-    ]),
+    ], 'няма субект с този код по БУЛСТАТ.'),
     participationSection(result.participation),
     h('p', { class: 'small muted' }, `Справка от ${formatTime(result.checkedAt)}. Данните се пазят до 12 часа.`),
   ];
@@ -812,15 +812,16 @@ function viewRegisters() {
       type: 'button', class: 'btn btn--ghost btn--small',
       onclick: () => select('eik', eik),
     }, 'Проверете');
-    const list = (items) => h('ul', { class: 'register-list small' }, items.map((x) => h('li', {},
-      h('span', { class: 'register-list__main' }, externalLink(x.url, x.name), h('span', { class: 'muted' }, [x.eik ? `ЕИК ${x.eik}` : 'без ЕИК', x.oldCodes && `стари кодове: ${x.oldCodes}`].filter(Boolean).join(' · '))),
+    // В Търговския регистър номерът е ЕИК, в регистър БУЛСТАТ – код по БУЛСТАТ.
+    const list = (items, code) => h('ul', { class: 'register-list small' }, items.map((x) => h('li', {},
+      h('span', { class: 'register-list__main' }, externalLink(x.url, x.name), h('span', { class: 'muted' }, [x.eik ? `${code} ${x.eik}` : `без ${code.toLocaleLowerCase('bg')}`, x.oldCodes && `стари кодове: ${x.oldCodes}`].filter(Boolean).join(' · '))),
       x.eik && pick(x.eik))));
-    const section = (title, source, empty) => h('div', { class: 'card stack-tight' },
+    const section = (title, source, empty, code) => h('div', { class: 'card stack-tight' },
       h('h2', { class: 'card__title' }, title),
-      sourceError(title, source) || (source.items.length ? [list(source.items), moreNote(source)] : h('p', { class: 'small muted' }, empty)));
+      sourceError(title, source) || (source.items.length ? [list(source.items, code), moreNote(source)] : h('p', { class: 'small muted' }, empty)));
     return [
-      section('Търговски регистър и регистър на ЮЛНЦ', r.tradeRegister, 'Няма съвпадения.'),
-      section('Регистър БУЛСТАТ', r.bulstat, 'Няма съвпадения. Търговците от Търговския регистър обикновено ги няма тук: търси се по пълното наименование.'),
+      section('Търговски регистър и регистър на ЮЛНЦ', r.tradeRegister, 'Няма съвпадения.', 'ЕИК'),
+      section('Регистър БУЛСТАТ', r.bulstat, 'Няма съвпадения. Търговците от Търговския регистър обикновено ги няма тук: търси се по пълното наименование.', 'Код по БУЛСТАТ'),
       h('p', { class: 'small muted' }, `Справка от ${formatTime(r.checkedAt)}. Резултатите се пазят до 12 часа.`),
     ];
   }
@@ -859,7 +860,7 @@ function viewRegisters() {
       h('span', { class: 'register-list__main' },
         x.eik ? externalLink(`https://reports.bulstat.bg/bulstat-ireports/preview?__report=${encodeURIComponent('https://reports.bulstat.bg/bulstat-ireports/v_rpt1.rptdesign')}&__format=html&__locale=bg&uic=${x.eik}`, x.name) : x.name,
         h('span', { class: 'muted' }, [x.position, x.role, x.body, x.represents && `представлява: ${x.represents}`].filter(Boolean).join(' · '))),
-      h('span', { class: 'muted' }, [x.eik && `ЕИК ${x.eik}`, `${x.from || '…'} – ${x.to || 'досега'}`].filter(Boolean).join(' · ')));
+      h('span', { class: 'muted' }, [x.eik && `код по БУЛСТАТ ${x.eik}`, `${x.from || '…'} – ${x.to || 'досега'}`].filter(Boolean).join(' · ')));
     const bsCard = h('div', { class: 'card stack-tight' },
       h('h2', { class: 'card__title' }, 'Регистър БУЛСТАТ'),
       sourceError('Регистър БУЛСТАТ', bs) || (bs.items.length
