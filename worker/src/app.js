@@ -9,7 +9,7 @@ import {
   ALLOWED_LABEL, cleanFileName, contentDisposition, detectFileType, MAX_FILE_BYTES, MAX_FILES_PER_DOCUMENT,
 } from './files.js';
 import { beginLogin, completeLogin, isProvider } from './oauth.js';
-import { compareWithClient, lookupEik } from './registers.js';
+import { checkPerson, compareWithClient, lookupEik, MIN_SEARCH_LENGTH, PERSON_NAME_PATTERN, searchByName } from './registers.js';
 import schema from './schema.json' with { type: 'json' };
 import {
   clean, displayName, isValidEgnOrLnch, isValidEik, isValidEmail, maskEgn, maskFormData, passwordError, validateForm, validateRegistration,
@@ -835,6 +835,35 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     if (findOperator(session)) return json(result);
     const { summary, complete, checkedAt } = result;
     return json({ eik, checkedAt, complete, summary });
+  }
+
+  // Търсене по наименование: наименование и ЕИК от Търговския регистър и БУЛСТАТ (за попълване, когато ЕИК не е известен).
+  async function registerSearch(request, url) {
+    await requireSession(request);
+    const name = clean(url.searchParams.get('name') || '', 120);
+    if (name.replace(/[^\p{L}\p{N}]/gu, '').length < MIN_SEARCH_LENGTH) {
+      throw new HttpError(422, `Въведете поне ${MIN_SEARCH_LENGTH} букви или цифри от наименованието.`, { name: 'Твърде кратко наименование.' });
+    }
+    await rateLimit(request, 'registers');
+    return json(await searchByName(name, { fetchImpl, now, fresh: url.searchParams.get('fresh') === '1' }));
+  }
+
+  // Проверка в кои дружества и организации участва физическо лице. Само за оператори; POST, за да не попада
+  // ЕГН в адреса и в логовете. В историята не се пише нищо, а ЕГН не се пази.
+  async function adminCheckPerson(request) {
+    requireOperator(await requireSession(request));
+    const body = await readBody(request);
+    const name = clean(body.name, 120).replace(/\s+/g, ' ');
+    const egn = clean(body.egn, 12).replace(/\D/g, '');
+    const birthDate = clean(body.birthDate, 10);
+    const errors = {};
+    if (!name && !egn) errors.name = 'Въведете име или ЕГН/ЛНЧ.';
+    if (name && (!PERSON_NAME_PATTERN.test(name) || name.split(' ').length < 2)) errors.name = 'Въведете поне собствено и фамилно име, само с букви.';
+    if (egn && !isValidEgnOrLnch(egn)) errors.egn = 'Невалидно ЕГН/ЛНЧ.';
+    if (birthDate && !/^(19|20)\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(birthDate)) errors.birthDate = 'Невалидна дата на раждане.';
+    if (Object.keys(errors).length) throw new HttpError(422, Object.values(errors)[0], errors);
+    await rateLimit(request, 'registers');
+    return json(await checkPerson({ name, egn, birthDate, history: body.history === true }, { fetchImpl, now }));
   }
 
   // Сверява данните на фирмата с регистрите. GET се зарежда сам при отваряне на клиента и не оставя запис;
@@ -1803,6 +1832,8 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     if (method === 'POST' && (m = path.match(/^\/api\/admin\/clients\/([\w-]{1,60})\/egn$/))) return adminRevealEgn(request, m[1]);
     if ((method === 'GET' || method === 'POST') && (m = path.match(/^\/api\/admin\/clients\/([\w-]{1,60})\/registers$/))) return adminCheckClientRegisters(request, m[1]);
     if (method === 'GET' && (m = path.match(/^\/api\/registers\/(\d{9}|\d{13})$/))) return registerLookup(request, m[1]);
+    if (method === 'GET' && path === '/api/registers/search') return registerSearch(request, url);
+    if (method === 'POST' && path === '/api/admin/registers/person') return adminCheckPerson(request);
     if (method === 'GET' && (m = path.match(/^\/api\/auth\/(\w+)\/start$/)) && isProvider(m[1])) return authStart(m[1]);
     if (method === 'GET' && (m = path.match(/^\/api\/auth\/(\w+)\/callback$/)) && isProvider(m[1])) return authCallback(request, m[1], url);
     // Всичко, което проверява пароли, кодове или линкове, минава през ограничението на опитите.

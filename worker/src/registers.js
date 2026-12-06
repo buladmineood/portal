@@ -1,6 +1,7 @@
 // Справки в Търговския регистър и регистъра на ЮЛНЦ (Агенция по вписванията) и в регистър БУЛСТАТ.
-// Към регистрите излиза само ЕИК/код по БУЛСТАТ (9 или 13 цифри). ЕГН никога не се изпраща:
-// валидацията на ЕИК отхвърля 10-цифрени номера, а търсене на физически лица няма.
+// Справките по ЕИК и по наименование изпращат към регистрите само ЕИК/код по БУЛСТАТ (9 или 13 цифри) или част от
+// наименованието: валидацията на ЕИК отхвърля 10-цифрени номера. ЕГН излиза само при изричната проверка на физическо
+// лице от оператор (checkPerson) – тя не се кешира, а ЕГН не се записва.
 import { isValidEik } from './validate.js';
 
 export const CR_ORIGIN = 'https://portal.registryagency.bg';
@@ -48,7 +49,7 @@ export function normalizeName(name) {
   return words.filter((w) => !LEGAL_FORMS.includes(w)).join(' ');
 }
 
-async function fetchText(fetchImpl, url, accept) {
+async function fetchResponse(fetchImpl, url, accept) {
   let res;
   try {
     res = await fetchImpl(url, {
@@ -59,8 +60,53 @@ async function fetchText(fetchImpl, url, accept) {
     throw new RegisterError(err.name === 'TimeoutError' ? 'регистърът не отговори навреме' : 'няма връзка с регистъра');
   }
   if (!res.ok) throw new RegisterError(`регистърът върна грешка ${res.status}`);
-  return res.text();
+  return res;
 }
+const fetchText = async (fetchImpl, url, accept) => (await fetchResponse(fetchImpl, url, accept)).text();
+
+// Празен отговор на Търговския регистър означава „няма резултат“.
+function parseCrJson(body, empty) {
+  if (!body.trim()) return empty;
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw new RegisterError('регистърът върна неочакван отговор');
+  }
+}
+
+async function cacheGet(key) {
+  const hit = await globalThis.caches?.default?.match(key).catch(() => null);
+  return hit ? hit.json() : null;
+}
+async function cachePut(key, value, ttl = CACHE_TTL) {
+  const cache = globalThis.caches?.default;
+  if (!cache) return;
+  const response = new Response(JSON.stringify(value), {
+    headers: { 'content-type': 'application/json', 'cache-control': `max-age=${ttl}` },
+  });
+  await cache.put(key, response).catch(() => {});
+}
+
+// Надписите на полетата в партидата („10. Представител“): номенклатурата на Агенцията по вписванията, пази се 30 дни.
+const LABELS_KEY = 'https://registers.cache.internal/cr-labels';
+const FALLBACK_LABELS = {
+  CR_F_2_L: 'Наименование', CR_F_7_L: 'Управител', CR_F_7a_L: 'Лице, на което е възложено управлението', CR_F_9_L: 'Председател',
+  CR_F_10_L: 'Представител', CR_F_10a_L: 'Представляващ', CR_F_12_L: 'Съвет на директорите', CR_F_13_L: 'Управителен съвет',
+  CR_F_14_L: 'Надзорен съвет', CR_F_18_L: 'Физическо лице – търговец', CR_F_19_L: 'Съдружник',
+  CR_F_23_L: 'Едноличен собственик на капитала', CR_F_23a_L: 'Собственик',
+};
+async function crLabels(fetchImpl) {
+  const hit = await cacheGet(LABELS_KEY);
+  if (hit) return hit;
+  try {
+    const labels = parseCrJson(await fetchText(fetchImpl, `${CR_ORIGIN}/Api/nomenclatures/labels/bg?prefixes=CR_F_,CR_APP_IN`, 'application/json'), {});
+    if (labels && typeof labels === 'object' && Object.keys(labels).length) await cachePut(LABELS_KEY, labels, 30 * 86400);
+    return labels || {};
+  } catch {
+    return {};
+  }
+}
+const fieldLabel = (labels, code) => String(labels[code] || FALLBACK_LABELS[code] || code || '').replace(/^\d+[а-яa-z]?\.\s*/i, '');
 
 // --- Търговски регистър и регистър на ЮЛНЦ ---
 
@@ -169,14 +215,7 @@ export function parseDeed(deed) {
 }
 
 export async function fetchTradeRegister(eik, fetchImpl) {
-  const body = await fetchText(fetchImpl, `${CR_ORIGIN}/CR/api/Deeds/${eik}`, 'application/json');
-  if (!body.trim()) return null; // празен отговор: няма партида с този ЕИК
-  let deed;
-  try {
-    deed = JSON.parse(body);
-  } catch {
-    throw new RegisterError('регистърът върна неочакван отговор');
-  }
+  const deed = parseCrJson(await fetchText(fetchImpl, `${CR_ORIGIN}/CR/api/Deeds/${eik}`, 'application/json'), null);
   return parseDeed(deed);
 }
 
@@ -291,35 +330,256 @@ function summarize(eik, tr, bs) {
   };
 }
 
+const stampOf = (now) => now().toISOString().replace(/\.\d+Z$/, 'Z');
+
 export async function lookupEik(eik, { fetchImpl = fetch, fresh = false, now = () => new Date() } = {}) {
   if (!isValidEik(eik)) throw new TypeError('invalid EIK');
-  const cache = globalThis.caches?.default;
   const key = `${CACHE_PREFIX}${eik}`;
-  if (cache && !fresh) {
-    const hit = await cache.match(key).catch(() => null);
-    if (hit) return hit.json();
+  if (!fresh) {
+    const hit = await cacheGet(key);
+    if (hit) return hit;
   }
   // 13-цифрен ЕИК е на клон или поделение: такъв има само в БУЛСТАТ.
-  const [tradeRegister, bulstat] = await Promise.all([
-    eik.length === 9 ? settle(fetchTradeRegister(eik, fetchImpl)) : { found: false },
+  const crOnly = eik.length === 9;
+  const [tradeRegister, bulstat, participation] = await Promise.all([
+    crOnly ? settle(fetchTradeRegister(eik, fetchImpl)) : { found: false },
     settle(fetchBulstat(eik, fetchImpl)),
+    crOnly ? settleList(fetchOrgParticipation(eik, fetchImpl)) : { items: [] },
   ]);
   const result = {
     eik,
-    checkedAt: now().toISOString().replace(/\.\d+Z$/, 'Z'),
+    checkedAt: stampOf(now),
     summary: summarize(eik, tradeRegister, bulstat),
     tradeRegister,
     bulstat,
+    participation,
     complete: !tradeRegister.error && !bulstat.error,
   };
   // Кешира се само пълна справка, за да не остане временна грешка за 12 часа.
-  if (cache && result.complete) {
-    const response = new Response(JSON.stringify(result), {
-      headers: { 'content-type': 'application/json', 'cache-control': `max-age=${CACHE_TTL}` },
-    });
-    await cache.put(key, response).catch(() => {});
-  }
+  if (result.complete) await cachePut(key, result);
   return result;
+}
+
+async function settleList(promise) {
+  try {
+    return { items: await promise };
+  } catch (err) {
+    if (!(err instanceof RegisterError)) console.error('register lookup failed', err.message);
+    return { items: [], error: err instanceof RegisterError ? err.message : 'неочаквана грешка при справката' };
+  }
+}
+
+// Обработва списъка на порции, за да не се пускат десетки заявки към регистъра наведнъж.
+async function inBatches(items, size, fn) {
+  const out = [];
+  for (let i = 0; i < items.length; i += size) out.push(...(await Promise.all(items.slice(i, i + size).map(fn))));
+  return out;
+}
+
+const qs = (params) => new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')).toString();
+const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+
+// --- Участие в организации (справка „Проверка на лице/организация“ на Агенцията по вписванията) ---
+// GET /CR/api/Deeds/SubjectInFields?uid&name&searchInHistory&type – партидите и полетата, в които е вписан субектът.
+// type 0 – юридическо лице (uid е ЕИК), type 1 – физическо лице (uid е кодираният идентификатор от /Subjects).
+
+const SUFFIX_FLAG = (flag, labels) => labels[flag] || (/LIQUIDATION/.test(flag) ? 'в ликвидация' : /BANKRUPT|INSOLV/.test(flag) ? 'в несъстоятелност' : flag);
+
+export function groupParticipation(rows, labels = {}) {
+  const map = new Map();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row?.uic) continue;
+    const eik = String(row.uic);
+    const org = map.get(eik) || { eik, name: oneLine(row.companyFullName), roles: [], flag: '', url: crReportUrl(eik) };
+    const role = fieldLabel(labels, row.fieldName);
+    if (role && !org.roles.includes(role)) org.roles.push(role);
+    if (row.companyNameSuffixFlag) org.flag = SUFFIX_FLAG(row.companyNameSuffixFlag, labels);
+    map.set(eik, org);
+  }
+  return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, 'bg'));
+}
+
+async function fetchParticipation(fetchImpl, { uid, name = '', physical, history = false }) {
+  const [labels, body] = await Promise.all([
+    crLabels(fetchImpl),
+    fetchText(fetchImpl, `${CR_ORIGIN}/CR/api/Deeds/SubjectInFields?${qs({ uid, name: physical ? name : '', searchInHistory: String(history), type: physical ? 1 : 0 })}`, 'application/json'),
+  ]);
+  return groupParticipation(parseCrJson(body, []), labels);
+}
+
+// В кои други дружества и организации участва фирмата (собственик, съдружник, член на органи).
+export async function fetchOrgParticipation(eik, fetchImpl, history = false) {
+  return (await fetchParticipation(fetchImpl, { uid: eik, physical: false, history })).filter((o) => o.eik !== eik);
+}
+
+// --- Търсене на организация по наименование ---
+
+// Търговски регистър и регистър на ЮЛНЦ: до 25 резултата; общият брой е в заглавката count.
+export async function searchTradeRegister(name, fetchImpl, size = 25) {
+  const res = await fetchResponse(fetchImpl, `${CR_ORIGIN}/CR/api/Deeds/Summary?${qs({ page: 1, pageSize: size, name, ident: '', selectedSearchFilter: 1 })}`, 'application/json');
+  const rows = parseCrJson(await res.text(), []);
+  const items = (Array.isArray(rows) ? rows : [])
+    .filter((x) => x && !x.isPhysical && /^(\d{9}|\d{13})$/.test(String(x.ident || '')))
+    .map((x) => ({ eik: String(x.ident), name: oneLine(x.companyFullName || x.name), url: crReportUrl(x.ident) }));
+  return { total: Number(res.headers.get('count')) || items.length, items };
+}
+
+// Регистър БУЛСТАТ, справка rpt2 „Свързаност на нефизическо лице“ по пълно наименование: наименование, код, стари кодове.
+// Търговците от Търговския регистър обикновено ги няма тук, а има сдружения, общини, учреждения и др.
+export function parseBulstatList(html) {
+  const page = String(html || '');
+  const items = [];
+  for (const m of page.matchAll(/<tr[^>]*id="__TOC_\d+"[^>]*>([\s\S]*?)<\/tr>/g)) {
+    const cells = [...m[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((c) => c[1]);
+    const link = /<a[^>]*>([\s\S]*?)<\/a>/.exec(cells[0] || '');
+    if (!link) continue;
+    const eik = htmlToLines(cells[1]).join('').replace(/\D/g, '');
+    items.push({ eik, name: htmlToLines(link[1]).join(' '), oldCodes: htmlToLines(cells[2]).join(' '), url: eik ? bulstatReportUrl(eik) : '' });
+  }
+  const total = Number(/Общо:[\s\S]*?<div[^>]*>\s*(\d+)\s*<\/div>/.exec(page)?.[1]) || items.length;
+  return { total, items };
+}
+
+export async function searchBulstat(name, fetchImpl) {
+  return parseBulstatList(await fetchText(fetchImpl, bulstatReport('rpt2', { fullName: name }), 'text/html'));
+}
+
+const settleSearch = (promise) => promise.catch((err) => {
+  if (!(err instanceof RegisterError)) console.error('register search failed', err.message);
+  return { total: 0, items: [], error: err instanceof RegisterError ? err.message : 'неочаквана грешка при справката' };
+});
+
+export const MIN_SEARCH_LENGTH = 3;
+export async function searchByName(name, { fetchImpl = fetch, fresh = false, now = () => new Date() } = {}) {
+  const query = oneLine(name).slice(0, 120);
+  if (query.replace(/[^\p{L}\p{N}]/gu, '').length < MIN_SEARCH_LENGTH) throw new TypeError('name too short');
+  const key = `https://registers.cache.internal/name/${encodeURIComponent(query.toLocaleLowerCase('bg'))}`;
+  if (!fresh) {
+    const hit = await cacheGet(key);
+    if (hit) return hit;
+  }
+  const [tradeRegister, bulstat] = await Promise.all([
+    settleSearch(searchTradeRegister(query, fetchImpl)),
+    settleSearch(searchBulstat(query, fetchImpl)),
+  ]);
+  const result = { name: query, checkedAt: stampOf(now), tradeRegister, bulstat, complete: !tradeRegister.error && !bulstat.error };
+  if (result.complete) await cachePut(key, result);
+  return result;
+}
+
+// --- Участие на физическо лице ---
+// Само за оператори. ЕГН/ЛНЧ се изпраща към регистрите единствено при тази изрична проверка;
+// резултатът не се кешира и ЕГН не се записва никъде.
+
+const PERSON_MAX = 8;
+const BULSTAT_PERSON_REPORT = 'v_rpt3';
+const cells = (row, tag) => [...row.matchAll(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'g'))].map((c) => htmlToLines(c[1]).join(' '));
+
+// rpt3 „Справка за свързаност на физическо лице“: съвпаденията с връзка към v_rpt3?subjectId.
+export function parseBulstatPeople(html) {
+  const page = String(html || '');
+  const items = [];
+  for (const m of page.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)) {
+    const link = /<a[^>]*href="[^"]*v_rpt3\.rptdesign[^"]*subjectId=(\d+)[^"]*"[^>]*>([\s\S]*?)<\/a>/.exec(m[1]);
+    if (!link) continue;
+    const td = cells(m[1], 'td');
+    items.push({ subjectId: link[1], name: htmlToLines(link[2]).join(' '), birthDate: td[1] || '', citizenship: td[2] || '' });
+  }
+  const total = Number(/Общо:[\s\S]*?<div[^>]*>\s*(\d+)\s*<\/div>/.exec(page)?.[1]) || items.length;
+  return { total, items };
+}
+
+const isoDate = (v) => {
+  const m = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(v || '');
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : '';
+};
+
+// v_rpt3: основни данни и таблици „в управлението на кои субекти участва“ (код, наименование, длъжност, роля, орган, от, до).
+export function parseBulstatRelations(html, today = new Date().toISOString().slice(0, 10)) {
+  const out = { name: '', birthDate: '', citizenship: '', groups: [] };
+  let group = null;
+  let cols = null;
+  for (const m of String(html || '').replace(/<style[\s\S]*?<\/style>/g, '').matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)) {
+    const th = cells(m[1], 'th');
+    const td = cells(m[1], 'td');
+    if (th.length === 1 && th[0]) {
+      cols = null;
+      group = th[0] === 'Основни данни' ? null : { title: th[0], rows: [] };
+      if (group) out.groups.push(group);
+      continue;
+    }
+    if (th.length > 1) {
+      cols = th;
+      continue;
+    }
+    if (!td.length) continue;
+    if (group && cols && td.length >= cols.length - 1) {
+      const r = Object.fromEntries(cols.map((c, i) => [c, td[i] || '']));
+      const full = r['Пълно наименование'] || r['Наименование'] || '';
+      const to = r['До'] || '';
+      group.rows.push({
+        eik: (r['Код по БУЛСТАТ'] || '').replace(/\D/g, ''),
+        name: full.split(/,\s*(?:държава|правна форма):/)[0].replace(/,\s*[A-Za-z0-9 .,&"'-]+$/, '').trim() || full,
+        legalForm: full.match(/правна форма:\s*([^,]+)/)?.[1].trim() || '',
+        position: r['Длъжност'] || '', role: r['Роля'] || '', body: r['Вид на колективен орган'] || '',
+        from: r['От'] || '', to, represents: r['Представлява в управлението'] || '', active: !to || isoDate(to) >= today,
+      });
+      continue;
+    }
+    if (!group) {
+      const [k, v = ''] = td;
+      if (k === 'Имена на кирилица') out.name = v;
+      else if (k === 'Гражданство') out.citizenship = v;
+      else if (k === 'Дата на раждане') out.birthDate = v;
+    }
+  }
+  out.groups = out.groups.filter((g) => g.rows.length);
+  return out;
+}
+
+async function fetchBulstatReport(fetchImpl, url) {
+  const html = await fetchText(fetchImpl, url, 'text/html');
+  if (/ReportServiceException|Exception:/.test(html) && !/Няма намерен/.test(html)) throw new RegisterError('регистърът отказа справката');
+  return html;
+}
+
+async function searchBulstatPeople(fetchImpl, { name, birthDate, egn }, today) {
+  const list = parseBulstatPeople(await fetchBulstatReport(fetchImpl, bulstatReport('rpt3', qsObject({ cyrNames: name && upper(name), birthDate, EGN: egn }))));
+  const people = await inBatches(list.items.slice(0, PERSON_MAX), 4, async (person) => {
+    const url = bulstatReport(BULSTAT_PERSON_REPORT, { subjectId: person.subjectId });
+    try {
+      const rel = parseBulstatRelations(await fetchBulstatReport(fetchImpl, url), today);
+      return { ...person, birthDate: rel.birthDate || person.birthDate, groups: rel.groups, url };
+    } catch (err) {
+      return { ...person, groups: [], error: err instanceof RegisterError ? err.message : 'неочаквана грешка при справката', url };
+    }
+  });
+  return { total: list.total, items: people };
+}
+const qsObject = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v));
+
+async function searchCrPeople(fetchImpl, { name, egn, history }) {
+  const body = await fetchText(fetchImpl, `${CR_ORIGIN}/CR/api/Deeds/Subjects?${qs({ page: 1, pageSize: 20, name, ident: egn, includeHistory: String(history), selectedSearchFilter: 0 })}`, 'application/json');
+  const subjects = parseCrJson(body, []);
+  const list = Array.isArray(subjects) ? subjects : [];
+  const items = await inBatches(list.slice(0, PERSON_MAX), 4, async (s) => {
+    try {
+      return { name: oneLine(s.name), orgs: await fetchParticipation(fetchImpl, { uid: s.ident, name: s.name, physical: true, history }) };
+    } catch (err) {
+      return { name: oneLine(s.name), orgs: [], error: err instanceof RegisterError ? err.message : 'неочаквана грешка при справката' };
+    }
+  });
+  return { total: list.length, items };
+}
+
+export const PERSON_NAME_PATTERN = /^[А-Яа-яЁёЍѝA-Za-z' -]+$/;
+export async function checkPerson({ name = '', egn = '', birthDate = '', history = false }, { fetchImpl = fetch, now = () => new Date() } = {}) {
+  const today = now().toISOString().slice(0, 10);
+  const [tradeRegister, bulstat] = await Promise.all([
+    settleSearch(searchCrPeople(fetchImpl, { name, egn, history })),
+    settleSearch(searchBulstatPeople(fetchImpl, { name, birthDate, egn }, today)),
+  ]);
+  return { checkedAt: stampOf(now), name, birthDate, egnGiven: !!egn, history, tradeRegister, bulstat, complete: !tradeRegister.error && !bulstat.error };
 }
 
 // --- Сравнение с данните на клиента ---
