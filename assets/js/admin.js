@@ -3,7 +3,7 @@ import {
   field, identityFields,
   loginLabel, markClean, markDirty, mount, mountShell, pageHead, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill,
   timeAgo, toast, uploadFile,
-} from './core.js?v=ef68e2385f';
+} from './core.js?v=934916f803';
 
 let shell;
 let main;
