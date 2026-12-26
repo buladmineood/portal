@@ -2,16 +2,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createApp, SESSION_COOKIE } from '../src/app.js';
-import { signToken } from '../src/crypto.js';
 import { MemoryStore } from '../src/store.js';
 
 const ORIGIN = 'https://portal.test', ID = 'https://id.test';
-const base = { PORTAL_ORIGIN: ORIGIN, SESSION_SECRET: 'test-secret', PASSWORD_PEPPER: 'test-pepper' };
+const base = { PORTAL_ORIGIN: ORIGIN, SESSION_SECRET: 'test-secret' };
 const env = { ...base, BULADMIN_ID_ORIGIN: ID, BULADMIN_ID_SECRET: 'tayna' };
 const part = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
-const google = { sub: 'google:alice', provider: 'google', email: 'a@example.com', name: 'Алис' };
-const operator = { sub: 'operator:op@example.com', provider: 'operator', principalId: 'op@example.com', ver: '0', email: 'op@example.com', name: 'Оп' };
-
 function setup(tables = {}, claims = {}) {
   const seen = {};
   const store = new MemoryStore({ operators: [{ id: 'op@example.com', isActive: 'Да', role: 'Оператор', sessionVersion: '0' }], ...tables });
@@ -22,7 +18,6 @@ function setup(tables = {}, claims = {}) {
   } });
   return { store, app, seen };
 }
-const cookieFor = async (user) => `${SESSION_COOKIE}=${await signToken(user, env.SESSION_SECRET, 3600)}`;
 const first = (res) => res.headers.getSetCookie()[0].split(';')[0];
 const sessionOf = (res) => res.headers.getSetCookie().find((c) => c.startsWith(`${SESSION_COOKIE}=`))?.split(';')[0];
 const back = (app, url, cookie) => app(new Request(`${ORIGIN}/api/auth/buladmin/callback?code=c&state=${url.searchParams.get('state')}`, { headers: { cookie } }));
@@ -33,15 +28,6 @@ async function login({ app, seen }, how = '') {
   seen.nonce = url.searchParams.get('nonce');
   return { url, res: await back(app, url, first(start)) };
 }
-async function link({ app, seen }, user) {
-  const cookie = await cookieFor(user);
-  const start = await app(new Request(`${ORIGIN}/api/account/link/buladmin`, { method: 'POST', headers: { cookie, origin: ORIGIN } }));
-  if (start.status !== 200) return start;
-  const url = new URL((await start.json()).url);
-  seen.nonce = url.searchParams.get('nonce');
-  return back(app, url, `${cookie}; ${first(start)}`);
-}
-
 test('без настройка общият вход го няма', async () => {
   const app = createApp({ env: base, store: new MemoryStore({}) });
   assert.equal((await app(new Request(`${ORIGIN}/api/auth/buladmin/start`))).status, 404);
@@ -58,29 +44,52 @@ test('нов човек отива на регистрация, а кодът с
   assert.ok(s.seen.body.code_verifier);
 });
 
-test('същият имейл не отваря съществуващ клиент без свързване', async () => {
-  const { res } = await login(setup({ clients: [{ id: 'C-1', identity: 'google:alice', provider: 'google', loginEmail: 'a@example.com' }] }));
-  assert.equal(res.headers.get('location'), '/register.html');
+const klient = (fields) => ({ id: 'C-1', identity: 'google:alice', provider: 'google', loginEmail: 'A@Example.com', ...fields });
+const myClient = async (s, res) => (await (await s.app(new Request(`${ORIGIN}/api/me`, { headers: { cookie: sessionOf(res) } }))).json()).client;
+
+test('клиент отпреди общия вход си получава данните по доказания имейл', async () => {
+  for (const fields of [{}, { identity: 'microsoft:t:1', provider: 'microsoft' }, { identity: 'local:A-1', provider: 'local' }]) {
+    const s = setup({ clients: [klient(fields)] });
+    const { res } = await login(s);
+    assert.equal(res.headers.get('location'), '/account.html');
+    assert.equal(s.store.tables.clients[0].buladminId, 'buladmin:P-1');
+    assert.equal((await myClient(s, res)).id, 'C-1');
+    // Следващия път се познава по номера на профила, дори имейлът да е сменен.
+    s.store.tables.clients[0].loginEmail = 'drug@example.com';
+    assert.equal((await myClient(s, (await login(s)).res)).id, 'C-1');
+  }
 });
 
-test('клиент с Google свързва общия вход и после влиза в същите данни', async () => {
-  const s = setup({ clients: [{ id: 'C-1', identity: 'google:alice', provider: 'google', loginEmail: 'a@example.com' }] });
-  assert.equal((await link(s, google)).headers.get('location'), '/account.html?linked=ok#/profile');
-  assert.equal(s.store.tables.clients[0].buladminId, 'buladmin:P-1');
-  const { res } = await login(s);
-  assert.equal(res.headers.get('location'), '/account.html');
-  const me = await (await s.app(new Request(`${ORIGIN}/api/me`, { headers: { cookie: sessionOf(res) } }))).json();
-  assert.equal(me.client.id, 'C-1');
-  // Един общ профил не се закача за втори клиент.
-  s.store.tables.clients.push({ id: 'C-2', identity: 'google:bob', provider: 'google' });
-  assert.equal((await link(s, { ...google, sub: 'google:bob' })).headers.get('location'), '/account.html?linked=used#/profile');
+test('недоказан или друг имейл не отваря чужди данни', async () => {
+  for (const claims of [{ email_verified: false }, { email: 'b@example.com' }, { email: '' }]) {
+    const s = setup({ clients: [klient()] }, claims);
+    assert.equal((await login(s)).res.headers.get('location'), '/register.html');
+    assert.equal(s.store.tables.clients[0].buladminId, undefined);
+  }
 });
 
-test('оператор не влиза през общия вход и не може да го свърже', async () => {
-  const s = setup({}, { email: 'op@example.com' });
-  s.store.tables.operators[0].buladminId = 'buladmin:P-1';
-  assert.equal((await login(s)).res.headers.get('location'), '/register.html');
-  assert.equal((await link(s, operator)).status, 403);
+test('клиент, вече свързан с друг профил, или два със същия имейл: порталът спира', async () => {
+  for (const clients of [[klient({ buladminId: 'buladmin:P-9' })], [klient(), klient({ id: 'C-2', identity: 'microsoft:t:1' })]]) {
+    const { res } = await login(setup({ clients }));
+    assert.equal(res.headers.get('location'), '/?error=exists');
+    assert.equal(sessionOf(res), undefined);
+  }
+});
+
+test('профил с парола, свързан преди с общия вход, важи и при друг имейл', async () => {
+  const s = setup({
+    accounts: [{ id: 'A-1', email: 'star@example.com', buladminId: 'buladmin:P-1' }],
+    clients: [klient({ identity: 'local:A-1', provider: 'local', loginEmail: 'star@example.com' })],
+  });
+  assert.equal((await myClient(s, (await login(s)).res)).id, 'C-1');
+});
+
+test('оператор влиза в администрацията, а спрян или с недоказан имейл не', async () => {
+  const s = setup({}, { email: 'Op@example.com' });
+  assert.equal((await login(s)).res.headers.get('location'), '/admin.html');
+  s.store.tables.operators[0].isActive = 'Не';
+  assert.equal((await login(s)).res.headers.get('location'), '/?error=inactive');
+  assert.equal((await login(setup({}, { email: 'op@example.com', email_verified: false }))).res.headers.get('location'), '/register.html');
 });
 
 test('потвърждение от друг издател, за друга услуга или изтекло се отказва', async () => {
@@ -91,12 +100,11 @@ test('потвърждение от друг издател, за друга у�
   }
 });
 
-test('тихият вход отваря познатия клиент, а на непознат не отваря нов профил', async () => {
+test('тихият вход отваря познатия клиент, а новия праща на регистрация', async () => {
   const s = setup();
   const nov = await login(s, '?silent=1');
   assert.equal(nov.url.searchParams.get('prompt'), 'none');
-  assert.equal(nov.res.headers.get('location'), '/?sso=new');
-  assert.equal(sessionOf(nov.res), undefined);
+  assert.equal(nov.res.headers.get('location'), '/register.html');
   s.store.tables.clients.push({ id: 'C-1', identity: 'buladmin:P-1', provider: 'buladmin' });
   const { res } = await login(s, '?silent=1');
   assert.equal(res.headers.get('location'), '/account.html');
@@ -112,8 +120,3 @@ test('тих вход без сесия в id се връща към форма�
   assert.equal(sessionOf(res), undefined);
 });
 
-test('свързването иска човекът да потвърди с кой общ профил', async () => {
-  const s = setup({ clients: [{ id: 'C-1', identity: 'google:alice', provider: 'google' }] });
-  const res = await s.app(new Request(`${ORIGIN}/api/account/link/buladmin`, { method: 'POST', headers: { cookie: await cookieFor(google), origin: ORIGIN } }));
-  assert.equal(new URL((await res.json()).url).searchParams.get('prompt'), 'consent');
-});

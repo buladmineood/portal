@@ -1,9 +1,9 @@
 import {
   api, canRefreshNow, confirmDialog, contactFields, copyButton, emptyState, fatal, formatDate, formatSize, formatTime, formDialog, formValues, formView, h, icon,
-  field, identityFields, linkBox,
-  loginLabel, markClean, markDirty, mount, mountShell, pageHead, progress, securityCards, showError, showFieldErrors, showUpdateBar, startLive, statusPill,
+  field, identityFields,
+  loginLabel, markClean, markDirty, mount, mountShell, pageHead, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill,
   timeAgo, toast, uploadFile,
-} from './core.js?v=20ba33a0d7';
+} from './core.js?v=9f837cfe01';
 
 let shell;
 let main;
@@ -56,17 +56,6 @@ function syncBadges() {
 async function refresh() {
   data = await api('/admin/overview');
   syncBadges();
-}
-
-// Показва резултата от изпратен линк: имейл или ръчно предаване, ако имейлът не е излязъл.
-function showDelivery(box, result, note) {
-  if (result.emailed) {
-    box.replaceChildren();
-    toast(`Изпратихме имейл с линка до ${result.to}.`);
-    return;
-  }
-  box.replaceChildren(linkBox(result.link, note));
-  window.scrollTo(0, 0);
 }
 
 // --- Табло ---
@@ -983,22 +972,6 @@ async function viewClient(id) {
     }
   });
 
-  const resetLink = c.provider === 'local' && h('button', {
-    class: 'btn btn--ghost btn--small', type: 'button',
-    onclick: async () => {
-      const yes = await confirmDialog({
-        title: 'Линк за нова парола', text: `Първо проверете самоличността на клиента. Линкът дава достъп до профила на ${c.loginEmail}.`, confirmLabel: 'Изпратете',
-      });
-      if (!yes) return;
-      try {
-        const result = await api(`${url}/reset`, { method: 'POST' });
-        showDelivery(notice, result, `Линк за нова парола за ${c.loginEmail}.`);
-      } catch (err) {
-        toast(err.message, 'error');
-      }
-    },
-  }, 'Линк за нова парола');
-
   page(
     h('a', { class: 'back', href: '#/clients' }, icon('back', 16), 'Всички клиенти'),
     pageHead(fullName(c), `${c.personType} · регистриран на ${formatDate(c.createdAt)}`),
@@ -1020,8 +993,7 @@ async function viewClient(id) {
         isCompany && c.eik && registersCard(url, c.eik),
         h('div', { class: 'card stack-tight' },
           h('h2', { class: 'card__title' }, 'Вход в портала'),
-          h('p', { class: 'small' }, loginLabel(c)),
-          resetLink),
+          h('p', { class: 'small' }, `Чрез ${loginLabel(c)}`)),
         h('div', { class: 'card card--list' },
           h('div', { class: 'card__head' }, h('h2', {}, `Заявки (${detail.requests.length})`)),
           detail.requests.length
@@ -1173,11 +1145,11 @@ function viewMe() {
     h('div', { class: 'stack narrow' },
       h('div', { class: `alert ${op.mfa ? 'alert--ok' : 'alert--warn'} banner` }, icon('lock'),
         h('div', { class: 'banner__text' },
-          h('strong', {}, op.mfa ? 'Входът е защитен с код по имейл' : 'Входът не е защитен с код по имейл'),
+          h('strong', {}, op.mfa ? 'Входът е защитен с код' : 'Входът не е защитен с код'),
           h('p', {}, op.mfa
-            ? `При всеки вход изпращаме 6-цифрен код на ${op.email}, включително при вход с Google или Microsoft.`
-            : 'Помолете администратор да включи кода по имейл за Вашия акаунт.'))),
-      securityCards(me.security)),
+            ? `Ако сте включили код от телефона в профила си в БУЛАДМИН, важи той. Иначе при всеки вход изпращаме 6-цифрен код на ${op.email}.`
+            : 'Помолете администратор да включи кода за Вашия акаунт.'))),
+      profileCard()),
   );
 }
 
@@ -1281,8 +1253,7 @@ function viewOperators() {
           },
         }, label);
         const url = `/admin/operators/${encodeURIComponent(o.email)}`;
-        const linked = [o.google && 'Google', o.microsoft && 'Microsoft'].filter(Boolean).join(', ');
-        const state = o.isActive !== 'Да' ? 'Деактивиран' : o.pendingSetup ? 'Очаква парола' : 'Активен';
+        const state = o.isActive !== 'Да' ? 'Деактивиран' : 'Активен';
         const edit = act('Редактирайте', async () => {
           const saved = await formDialog({
             title: `Редакция: ${o.name}`,
@@ -1292,7 +1263,7 @@ function viewOperators() {
               !isMe && h('div', { class: 'field' }, h('label', { for: 'f-op-role' }, 'Роля'), h('select', { id: 'f-op-role', name: 'role' },
                 ['Оператор', 'Администратор'].map((r) => h('option', { value: r, selected: o.role === r }, r)))),
               !isMe && h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'mfa', checked: o.mfa }),
-                h('span', {}, 'Код по имейл при всеки вход (препоръчително)')),
+                h('span', {}, 'Код при всеки вход: от телефона или по имейл (препоръчително)')),
               isMe && h('p', { class: 'small muted' }, 'Ролята и защитата на собствения си акаунт може да промени само друг администратор.'),
             ],
             onSubmit: (values, form) => {
@@ -1314,15 +1285,10 @@ function viewOperators() {
           h('td', {}, h('strong', {}, o.name), h('div', { class: 'small muted' }, [o.jobTitle, o.email].filter(Boolean).join(' · '))),
           h('td', { 'data-label': 'Отдел' }, departmentName(o.department) || h('span', { class: 'muted' }, '–')),
           h('td', { 'data-label': 'Роля' }, o.role),
-          h('td', { 'data-label': 'Състояние' }, h('span', { class: `dot dot--${o.isActive !== 'Да' ? 'off' : o.pendingSetup ? 'wait' : 'on'}` }), state,
-            linked && h('div', { class: 'small muted' }, `Свързан с ${linked}`)),
+          h('td', { 'data-label': 'Състояние' }, h('span', { class: `dot dot--${o.isActive !== 'Да' ? 'off' : 'on'}` }), state),
           h('td', { 'data-label': 'Код при вход' }, o.mfa ? h('span', { class: 'row-tight' }, icon('lock', 16), 'Включен') : h('span', { class: 'text-error' }, 'Изключен')),
           h('td', {}, isMe ? h('div', { class: 'row' }, edit) : h('div', { class: 'row' },
             edit,
-            act('Линк за парола', async () => {
-              const result = await api(`${url}/reset`, { method: 'POST' });
-              showDelivery(notice, result, `Линк за задаване на парола за ${o.email}.`);
-            }),
             act(o.isActive === 'Да' ? 'Деактивирайте' : 'Активирайте', async () => {
               const deactivate = o.isActive === 'Да';
               if (deactivate) {
@@ -1348,7 +1314,7 @@ function viewOperators() {
         h('option', { value: 'Оператор' }, 'Оператор'), h('option', { value: 'Администратор' }, 'Администратор'))),
       h('div', { class: 'field' }, h('label', { for: 'f-department' }, 'Отдел'), departmentSelect('department', '', 'f-department')),
       h('div', { class: 'field full' }, h('label', { for: 'f-jobTitle' }, 'Длъжност'), h('input', { id: 'f-jobTitle', name: 'jobTitle', type: 'text', maxlength: 100 }))),
-    h('p', { class: 'small muted' }, 'Новите оператори влизат с парола и код по имейл. Поканата се изпраща на служебния им адрес.'),
+    h('p', { class: 'small muted' }, 'Операторът влиза с профила си в БУЛАДМИН, който е с този имейл. Поканата се изпраща на същия адрес.'),
     h('div', {}, submit));
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -1361,7 +1327,8 @@ function viewOperators() {
       form.reset();
       await refresh();
       renderTable();
-      showDelivery(notice, result, `Покана за ${values.email}. С този линк операторът си задава парола.`);
+      if (result.emailed) toast(`Изпратихме покана до ${result.to}.`);
+      else notice.replaceChildren(h('div', { class: 'alert alert--warn', role: 'status' }, `Операторът е добавен, но поканата не е изпратена. Кажете му да влезе на portal.buladmin.eu с профил в БУЛАДМИН с имейл ${result.to}.`));
     } catch (err) {
       showFieldErrors(form, err.fields);
       toast(err.message, 'error');
@@ -1401,7 +1368,7 @@ async function route() {
     else if (path === '/me') viewMe();
     else viewDashboard();
   } catch (err) {
-    if (err.status === 401) return location.replace('/operator.html');
+    if (err.status === 401) return location.replace('/');
     fatal(main, err);
   }
 }
@@ -1453,13 +1420,13 @@ async function liveTick() {
 
 async function init() {
   me = await api('/me');
-  if (!me.authenticated) return location.replace('/operator.html');
+  if (!me.authenticated) return location.replace('/');
   if (!me.operator) {
     const denied = mount({ tag: 'Оператори', user: me.identity.email });
     denied.append(h('div', { class: 'wrap wrap--narrow section stack' },
       h('h1', {}, 'Нямате достъп'),
       h('p', {}, 'Тази част е само за оператори на БУЛАДМИН. Помолете администратор да Ви изпрати покана.'),
-      h('p', {}, h('a', { href: '/operator.html' }, 'Вход за оператори'), ' · ', h('a', { href: '/account.html' }, 'Клиентски портал'))));
+      h('p', {}, h('a', { href: '/account.html' }, 'Клиентски портал'))));
     return;
   }
   [meta, data] = await Promise.all([api('/meta'), api('/admin/overview')]);
@@ -1486,7 +1453,7 @@ async function init() {
   window.addEventListener('hashchange', () => route());
   await route();
   lastOverview = JSON.stringify(data);
-  startLive({ intervalMs: LIVE_INTERVAL_MS, tick: liveTick, onOnline: shell.setOnline, loginUrl: '/operator.html' });
+  startLive({ intervalMs: LIVE_INTERVAL_MS, tick: liveTick, onOnline: shell.setOnline, loginUrl: '/' });
 }
 
 init().catch((err) => fatal(mount({ tag: 'Оператори' }), err));

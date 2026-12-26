@@ -5,7 +5,7 @@
 //
 // Чете частния ключ на сертификата от worker/.dev.vars.
 import { readFileSync } from 'node:fs';
-import { b64url, CLIENT_ASSERTION_TYPE, clientAssertion, sha256 } from '../src/crypto.js';
+import { CLIENT_ASSERTION_TYPE, clientAssertion } from '../src/crypto.js';
 import schema from '../src/schema.json' with { type: 'json' };
 
 const vars = Object.fromEntries(
@@ -102,8 +102,7 @@ if (operator) {
   if (value.some((item) => item.fields.Title?.toLowerCase() === email)) {
     console.log(`  операторът вече е вписан: ${email}`);
   } else {
-    // Първият оператор е администратор и си задава парола през еднократен линк, валиден 72 часа.
-    const token = `o.${b64url(crypto.getRandomValues(new Uint8Array(32)))}`;
+    // Първият оператор е администратор. Влиза с профил в id.buladmin.eu със същия имейл.
     await graph(`/sites/${site.id}/lists/${listIds.operators}/items`, 'POST', {
       fields: {
         Title: email,
@@ -111,13 +110,9 @@ if (operator) {
         isActive: 'Да',
         role: 'Администратор',
         sessionVersion: '0',
-        failedLogins: '0',
-        resetTokenHash: b64url(await sha256(token)),
-        resetExpires: new Date(Date.now() + 72 * 3600 * 1000).toISOString(),
       },
     });
     console.log(`  добавен администратор: ${email}`);
-    console.log(`  линк за задаване на парола: ${tomlVar('PORTAL_ORIGIN')}/set-password.html#t=${token}`);
   }
 }
 console.log('Готово.');
