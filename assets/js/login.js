@@ -1,7 +1,7 @@
-import { api, autoLogin } from './core.js?v=9f837cfe01';
+import { api } from './core.js?v=ef68e2385f';
 
-// Влиза се само през общия вход id.buladmin.eu. Страницата се показва само след изход или при грешка;
-// във всички други случаи човекът отива направо там.
+// Влиза се само през общия вход id.buladmin.eu. Страницата се показва само при грешка;
+// във всички други случаи човекът отива направо там, а влезлият в id минава без въпрос.
 const START = '/api/auth/buladmin/start';
 const ERRORS = {
   mfa: 'Не успяхме да изпратим кода за вход. Опитайте отново след малко.',
@@ -22,9 +22,8 @@ function show() {
 async function init() {
   const me = await api('/me');
   if (me.authenticated) return location.replace(me.operator ? '/admin.html' : me.client ? '/account.html' : '/register.html');
-  if (error || autoLogin.isOff()) return show();
-  // Който вече е влязъл в id.buladmin.eu, влиза без въпроси. Връщането с ?sso= спира втори опит.
-  location.replace(!params.has('sso') && autoLogin.wanted() ? `${START}?silent=1` : START);
+  if (error) return show();
+  location.replace(START);
 }
 
 init().catch(show);

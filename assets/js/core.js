@@ -61,17 +61,19 @@ export function tracker(status) {
     h('li', { class: i < current ? 'is-done' : i === current ? 'is-current' : '', 'aria-current': i === current ? 'step' : null }, stage)));
 }
 
+// Излиза от услугата и отива в id.buladmin.eu, където човекът избира дали да излезе и от общия профил.
+async function logout() {
+  const { next } = await api('/auth/logout', { method: 'POST' }).catch(() => ({ next: '/' }));
+  location.href = next;
+}
+
 export function brandHeader({ tag, user } = {}) {
   const right = h('div', { class: 'user' },
     user && h('span', { class: 'user__name' }, user),
     window.baTheme?.button('icon-btn'),
     user && h('button', {
       class: 'btn btn--ghost btn--small', type: 'button',
-      onclick: async () => {
-        await api('/auth/logout', { method: 'POST' }).catch(() => {});
-        autoLogin.off();
-        location.href = '/';
-      },
+      onclick: logout,
     }, 'Изход'));
   return h('header', { class: 'site-header' },
     h('div', { class: 'wrap site-header__inner' },
@@ -769,26 +771,10 @@ export const pageHead = (title, subtitle, ...actions) => h('header', { class: 'p
 
 // --- Рамка на приложението ---
 
-// Автоматичният вход от id.buladmin.eu. Знакът „buladmin_vlyazal“ само казва, че там някой е влязъл.
-// Който е излязъл от портала, не влиза пак сам, докато не влезе веднъж по свое желание.
-const NO_AUTO = 'ba-no-auto-login';
-export const autoLogin = {
-  wanted: () => /(?:^|;\s*)buladmin_vlyazal=1(?:;|$)/.test(document.cookie) && !localStorage.getItem(NO_AUTO),
-  isOff: () => !!localStorage.getItem(NO_AUTO),
-  off: () => localStorage.setItem(NO_AUTO, '1'),
-  on: () => localStorage.removeItem(NO_AUTO),
-};
-
 export function mountShell({ tag, user, detail, nav }) {
-  autoLogin.on();
   const main = h('main', { class: 'app__main', id: 'main', tabindex: '-1' });
   main.addEventListener('input', markDirty);
   const navList = h('ul', { class: 'app__nav-list' });
-  const logout = async () => {
-    await api('/auth/logout', { method: 'POST' }).catch(() => {});
-    autoLogin.off();
-    location.href = '/';
-  };
   const liveText = h('span', {}, 'Обновява се автоматично');
   const live = h('div', { class: 'app__live', role: 'status' }, h('span', { class: 'live-dot', 'aria-hidden': 'true' }), liveText);
   const brand = () => h('a', { class: 'brand brand--light', href: '#/' },
