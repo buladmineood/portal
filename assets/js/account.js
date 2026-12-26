@@ -3,7 +3,7 @@ import {
   fillField, icon, identityFields, isShown, registerLookup, uploadFile,
   loginLabel, markClean, mount, mountShell, pageHead, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill, timeAgo,
   toast, tracker,
-} from './core.js?v=ef68e2385f';
+} from './core.js?v=934916f803';
 
 let main;
 let state;
@@ -74,7 +74,6 @@ async function viewHome() {
   const firstName = state.client.firstName || state.client.companyName;
   if (!requests.length) {
     page(
-      verificationBanner(),
       pageHead(`Здравейте, ${firstName}`, 'Оттук подавате заявки и следите докъде са стигнали.'),
       emptyState('doc', 'Още нямате заявки', 'Изберете услуга и опишете какво трябва да се свърши. Останалото оставете на нас.',
         h('a', { class: 'btn', href: '#/new' }, icon('plus', 18), 'Нова заявка')),
@@ -82,7 +81,6 @@ async function viewHome() {
     return;
   }
   page(
-    verificationBanner(),
     pageHead(`Здравейте, ${firstName}`, active.length ? `Имате ${active.length === 1 ? '1 активна заявка' : `${active.length} активни заявки`}.` : 'Нямате активни заявки.',
       h('a', { class: 'btn', href: '#/new' }, icon('plus', 18), 'Нова заявка')),
     h('div', { class: 'toolbar' }, chips, h('div', { class: 'search' }, icon('search', 18), search)),
