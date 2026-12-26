@@ -576,6 +576,7 @@ export function footer() {
       h('span', {},
         h('a', { href: 'mailto:call@buladmin.eu' }, 'call@buladmin.eu'), ' · ',
         h('a', { href: '/privacy.html' }, 'Лични данни'), ' · ',
+        h('a', { href: 'https://booking.buladmin.eu/' }, 'Запазете час'), ' · ',
         h('a', { href: 'https://www.buladmin.eu/' }, 'buladmin.eu'))));
 }
 
