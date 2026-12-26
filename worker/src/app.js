@@ -28,6 +28,7 @@ const SENSITIVE_FIELDS = ['egn', 'representativeEgn'];
 const MAX_OPEN_PRIVACY_REQUESTS = 5;
 const PRIVACY_CLOSED = ['Изпълнено', 'Отказано'];
 const ADMIN_ROLE = 'Администратор';
+const OPENED = ['Отворен профил на клиента', 'Отворена заявка'];
 
 class HttpError extends Error {
   constructor(status, message, fields) {
@@ -250,6 +251,22 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
 
   const addEvent = (fields) =>
     store.create('events', { id: `E-${crypto.randomUUID()}`, occurredAt: nowIso(), ...fields });
+
+  // Кой служител е отварял чужди данни: по един запис на час, за да не се пълни историята при всяко презареждане.
+  // Вижда го длъжностното лице в id; в работната история на операторите не се показва.
+  const opened = new Map();
+  async function logOpened(operator, requestId, action) {
+    const key = `${operator.id}|${requestId}|${action}`;
+    if (now().getTime() - (opened.get(key) || 0) < 3600 * 1000) return;
+    try {
+      await addEvent({ requestId, actorType: 'Оператор', actorName: operator.fullName || operator.id, action, visibility: 'Вътрешно' });
+      if (opened.size > 5000) opened.clear();
+      opened.set(key, now().getTime());
+    } catch (err) {
+      console.error('open not logged', err.message);
+    }
+  }
+  const workHistory = (events) => events.filter((e) => !OPENED.includes(e.action)).sort(byOldest('occurredAt'));
 
   // --- Вход ---
 
@@ -519,17 +536,18 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
   // --- Клиентски данни (оператори) ---
 
   async function adminGetClient(request, id) {
-    requireOperator(await requireSession(request));
+    const operator = requireOperator(await requireSession(request));
     const [client] = await store.find('clients', 'id', id);
     if (!client) throw new HttpError(404, 'Клиентът не е намерен.');
     const [requests, events] = await Promise.all([
       store.find('requests', 'clientId', id),
       store.find('events', 'requestId', id),
+      logOpened(operator, id, OPENED[0]),
     ]);
     return json({
       client: publicClient(client),
       requests: requests.sort(byNewest('createdAt')),
-      events: events.sort(byOldest('occurredAt')),
+      events: workHistory(events),
     });
   }
 
@@ -1219,7 +1237,7 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     const session = await requireSession(request);
     const [file] = await store.find('files', 'id', fileId);
     if (!file || !file.driveItemId) throw new HttpError(404, 'Файлът не е намерен.');
-    if (asOperator) requireOperator(session);
+    if (asOperator) await logOpened(requireOperator(session), file.requestId, `Изтеглен файл „${file.fileName}“`);
     else {
       await ownRequest(session, file.requestId);
       if (!visibleToClient(file)) throw new HttpError(404, 'Файлът не е намерен.');
@@ -1408,18 +1426,19 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
   }
 
   async function adminGetRequest(request, id) {
-    await requireOperator(await requireSession(request));
+    const operator = requireOperator(await requireSession(request));
     const [record] = await store.find('requests', 'id', id);
     if (!record) throw new HttpError(404, 'Заявката не е намерена.');
     const [[client], events, docs] = await Promise.all([
       store.find('clients', 'id', record.clientId),
       store.find('events', 'requestId', id),
       documentsFor(id),
+      logOpened(operator, id, OPENED[1]),
     ]);
     return json({
       request: withMaskedForm(record),
       client: client ? publicClient(client) : null,
-      events: events.sort(byOldest('occurredAt')),
+      events: workHistory(events),
       ...docs,
     });
   }
