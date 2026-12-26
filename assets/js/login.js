@@ -1,4 +1,4 @@
-import { api, h, showError, showFieldErrors } from './core.js?v=be2e7142cd';
+import { api, autoLogin, h, showError, showFieldErrors } from './core.js?v=20ba33a0d7';
 
 const isOperatorPage = document.body.dataset.role === 'operator';
 const form = document.getElementById('login-form');
@@ -14,6 +14,8 @@ if (params.get('error')) {
   if (params.get('error') === 'mfa') box.textContent = 'Не успяхме да изпратим кода за вход. Опитайте отново след малко.';
   box.hidden = false;
 }
+
+if (params.get('sso') === 'new') document.getElementById('sso-new').hidden = false;
 
 function setMode(value) {
   signup = value;
@@ -140,7 +142,11 @@ forgotButton?.addEventListener('click', async () => {
 
 // Вече влязъл потребител отива директно на своята страница.
 api('/me').then((me) => {
-  if (!me.authenticated) return;
+  if (!me.authenticated) {
+    // Влезлият в id.buladmin.eu влиза и тук. Връщането с ?sso= спира втори опит.
+    if (!isOperatorPage && !params.has('sso') && !params.has('error') && autoLogin.wanted()) location.replace('/api/auth/buladmin/start?silent=1');
+    return;
+  }
   if (me.operator) location.replace('/admin.html');
   else if (!isOperatorPage) location.replace(me.needsEmailVerification || !me.client ? '/register.html' : '/account.html');
 }).catch(() => { /* формата за вход остава видима */ });

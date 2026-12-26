@@ -33,7 +33,7 @@ const CLIENT_LABELS = Object.fromEntries(schema.clients.columns.map((c) => [c.na
 const SENSITIVE_FIELDS = ['egn', 'representativeEgn'];
 const MAX_OPEN_PRIVACY_REQUESTS = 5;
 const PRIVACY_CLOSED = ['Изпълнено', 'Отказано'];
-const PROVIDER_COLUMN = { google: 'googleId', microsoft: 'microsoftId' };
+const PROVIDER_COLUMN = { google: 'googleId', microsoft: 'microsoftId', buladmin: 'buladminId' };
 const TOKEN_TABLE = { o: 'operators', c: 'accounts' };
 const ADMIN_ROLE = 'Администратор';
 
@@ -80,7 +80,7 @@ const newRequestId = (now) =>
 // Вътрешният идентификатор не излиза навън, а ЕГН се връща само маскирано.
 // Пълното ЕГН се чете само през отделното действие на оператор, което оставя запис.
 function publicClient(c) {
-  const { identity, egn, representativeEgn, ...rest } = c;
+  const { identity, buladminId, egn, representativeEgn, ...rest } = c;
   return { ...rest, egnMasked: maskEgn(egn), representativeEgnMasked: maskEgn(representativeEgn) };
 }
 
@@ -213,7 +213,10 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
 
   async function findClient(session) {
     const [client] = await store.find('clients', 'identity', session.sub);
-    return client || null;
+    if (client || session.provider !== 'buladmin') return client || null;
+    // Клиент, който преди е влизал направо с Google или Microsoft и после е свързал общия вход.
+    const [linked] = await store.find('clients', PROVIDER_COLUMN.buladmin, session.sub);
+    return linked || null;
   }
 
   // Регистрация с имейл и парола е завършена едва след потвърждение на адреса.
@@ -269,47 +272,57 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
 
   // --- Вход ---
 
-  async function flowStart(provider, link) {
-    const { flow, url } = await beginLogin(env, provider);
-    const token = await signToken({ ...flow, link }, env.SESSION_SECRET, FLOW_TTL, now().getTime());
+  async function flowStart(provider, link, silent = false) {
+    const { flow, url } = await beginLogin(env, provider, { silent, linking: !!link });
+    const token = await signToken({ ...flow, link, silent }, env.SESSION_SECRET, FLOW_TTL, now().getTime());
     return { url, cookie: cookieHeader(FLOW_COOKIE, token, FLOW_TTL) };
   }
 
-  async function authStart(provider) {
-    const { url, cookie } = await flowStart(provider);
+  async function authStart(provider, silent) {
+    const { url, cookie } = await flowStart(provider, undefined, provider === 'buladmin' && silent);
     return redirect(url, [cookie]);
+  }
+
+  // Какво се свързва: профил с парола или, само за общия вход, клиент с Google или Microsoft.
+  // Операторите не влизат през общия вход: техният вход е отделен.
+  async function linkTarget(session, provider) {
+    if (provider === 'buladmin' && session.provider === 'operator') throw new HttpError(403, 'Операторите влизат със служебния си профил.');
+    if (session.principal) return { table: principalTable(session), id: session.principalId };
+    const client = provider === 'buladmin' && session.provider !== 'buladmin' && (await findClient(session));
+    if (!client) throw new HttpError(403, 'Свързването е само за профили с парола.');
+    return { table: 'clients', id: client.id };
   }
 
   // POST, а не линк: чужд сайт не може да започне свързване от името на потребителя.
   async function linkStart(request, provider) {
     const session = await requireSession(request);
-    if (!session.principal) throw new HttpError(403, 'Свързването е само за профили с парола.');
-    const { url, cookie } = await flowStart(provider, { table: principalTable(session), id: session.principalId });
+    const { url, cookie } = await flowStart(provider, await linkTarget(session, provider));
     return json({ url }, 200, { 'set-cookie': cookie });
   }
 
   async function unlink(request, provider) {
     const session = await requireSession(request);
-    if (!session.principal) throw new HttpError(403, 'Свързването е само за профили с парола.');
-    await store.update(principalTable(session), session.principalId, { [PROVIDER_COLUMN[provider]]: '' });
+    const { table, id } = await linkTarget(session, provider);
+    await store.update(table, id, { [PROVIDER_COLUMN[provider]]: '' });
     return json({ ok: true });
   }
 
   async function identityInUse(provider, sub) {
     const column = PROVIDER_COLUMN[provider];
-    const [operators, accounts, clients] = await Promise.all([
-      store.find('operators', column, sub),
+    const found = await Promise.all([
+      store.find(provider === 'buladmin' ? 'clients' : 'operators', column, sub),
       store.find('accounts', column, sub),
       store.find('clients', 'identity', sub),
     ]);
-    return operators.length + accounts.length + clients.length > 0;
+    return found.some((rows) => rows.length > 0);
   }
 
   async function completeLink(request, provider, flow, identity, clearFlow) {
     const page = flow.link.table === 'operators' ? '/admin.html' : '/account.html';
     const hash = flow.link.table === 'operators' ? '#/me' : '#/profile';
     const session = await getSession(request);
-    if (!session?.principal || session.principalId !== flow.link.id) return redirect('/?error=login', [clearFlow]);
+    const target = session && (await linkTarget(session, provider).catch(() => null));
+    if (target?.table !== flow.link.table || target.id !== flow.link.id) return redirect('/?error=login', [clearFlow]);
     if (await identityInUse(provider, identity.sub)) return redirect(`${page}?linked=used${hash}`, [clearFlow]);
     await store.update(flow.link.table, flow.link.id, { [PROVIDER_COLUMN[provider]]: identity.sub });
     return redirect(`${page}?linked=ok${hash}`, [clearFlow]);
@@ -317,8 +330,9 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
 
   async function authCallback(request, provider, url) {
     const clearFlow = cookieHeader(FLOW_COOKIE, '', 0);
-    const failed = () => redirect('/?error=login', [clearFlow]);
     const flow = await verifyToken(readCookie(request, FLOW_COOKIE), env.SESSION_SECRET, now().getTime());
+    // Тихият вход не е поискан от човека, затова не показва грешка, а само формата за вход.
+    const failed = () => redirect(flow?.silent ? '/?sso=none' : '/?error=login', [clearFlow]);
     const state = url.searchParams.get('state');
     const code = url.searchParams.get('code');
     if (!flow || flow.provider !== provider || !code || !safeEqual(state, flow.state)) return failed();
@@ -333,7 +347,7 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     if (flow.link) return completeLink(request, provider, flow, identity, clearFlow);
 
     const column = PROVIDER_COLUMN[provider];
-    const [operator] = await store.find('operators', column, identity.sub);
+    const [operator] = provider === 'buladmin' ? [] : await store.find('operators', column, identity.sub);
     if (operator) {
       if (operator.isActive !== 'Да') return failed();
       // Кодът по имейл важи и при вход с Google или Microsoft.
@@ -348,8 +362,11 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     }
     const [account] = await store.find('accounts', column, identity.sub);
     const session = account ? principalSession('accounts', account) : identity;
+    const client = await findClient(session);
+    // Може да има стар профил в портала с друг вход: не му отваряме втори, без да е избрал.
+    if (flow.silent && !account && !client) return redirect('/?sso=new', [clearFlow]);
     const cookies = [clearFlow, await sessionCookie(session)];
-    return redirect((await findClient(session)) ? '/account.html' : '/register.html', cookies);
+    return redirect(client ? '/account.html' : '/register.html', cookies);
   }
 
   // --- Локални акаунти ---
@@ -903,8 +920,16 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     const client = await findClient(session);
     const operator = findOperator(session);
     const principal = session.principal;
+    const unified = isProvider('buladmin', env);
+    // Клиентът с Google или Microsoft вижда само общия вход; останалото е за профилите с парола.
+    const security = principal
+      ? {
+        password: true, google: !!principal.googleId, microsoft: !!principal.microsoftId,
+        ...(unified && !operator && { buladmin: !!principal.buladminId }),
+      }
+      : unified && client && session.provider !== 'buladmin' ? { buladmin: !!client.buladminId } : undefined;
     return json({
-      security: principal && { google: !!principal.googleId, microsoft: !!principal.microsoftId },
+      security,
       needsEmailVerification: mailEnabled && session.provider === 'local' && !principal.emailVerifiedAt,
       authenticated: true,
       identity: {
@@ -1834,8 +1859,8 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     if (method === 'GET' && (m = path.match(/^\/api\/registers\/(\d{9}|\d{13})$/))) return registerLookup(request, m[1]);
     if (method === 'GET' && path === '/api/registers/search') return registerSearch(request, url);
     if (method === 'POST' && path === '/api/admin/registers/person') return adminCheckPerson(request);
-    if (method === 'GET' && (m = path.match(/^\/api\/auth\/(\w+)\/start$/)) && isProvider(m[1])) return authStart(m[1]);
-    if (method === 'GET' && (m = path.match(/^\/api\/auth\/(\w+)\/callback$/)) && isProvider(m[1])) return authCallback(request, m[1], url);
+    if (method === 'GET' && (m = path.match(/^\/api\/auth\/(\w+)\/start$/)) && isProvider(m[1], env)) return authStart(m[1], url.searchParams.get('silent') === '1');
+    if (method === 'GET' && (m = path.match(/^\/api\/auth\/(\w+)\/callback$/)) && isProvider(m[1], env)) return authCallback(request, m[1], url);
     // Всичко, което проверява пароли, кодове или линкове, минава през ограничението на опитите.
     if (method === 'POST' && /^\/api\/auth\/(signup|login|operator-login|set-password|verify-email|resend-verification|forgot)$/.test(path)) {
       await rateLimit(request, path.split('/').pop());
@@ -1849,8 +1874,8 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     if (method === 'PATCH' && (m = path.match(/^\/api\/admin\/departments\/([\w-]{1,40})$/))) return updateDepartment(request, m[1]);
     if (method === 'POST' && path === '/api/auth/set-password') return setPasswordWithToken(request);
     if (method === 'POST' && path === '/api/account/password') return changePassword(request);
-    if (method === 'POST' && (m = path.match(/^\/api\/account\/link\/(\w+)$/)) && isProvider(m[1])) return linkStart(request, m[1]);
-    if (method === 'POST' && (m = path.match(/^\/api\/account\/unlink\/(\w+)$/)) && isProvider(m[1])) return unlink(request, m[1]);
+    if (method === 'POST' && (m = path.match(/^\/api\/account\/link\/(\w+)$/)) && isProvider(m[1], env)) return linkStart(request, m[1]);
+    if (method === 'POST' && (m = path.match(/^\/api\/account\/unlink\/(\w+)$/)) && isProvider(m[1], env)) return unlink(request, m[1]);
     if (method === 'POST' && path === '/api/admin/operators') return inviteOperator(request);
     if ((m = path.match(/^\/api\/admin\/operators\/([^/]{1,200})(\/reset)?$/))) {
       const id = decodeURIComponent(m[1]).toLowerCase();

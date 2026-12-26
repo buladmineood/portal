@@ -17,6 +17,13 @@ MAIL_ENABLED = "true"
 MAIL_ACCOUNTS = "accounts@portal.buladmin.eu"
 MAIL_NOREPLY = "no-reply@portal.buladmin.eu"
 MAIL_DPO = "dpo@buladmin.eu"
+# Общият вход id.buladmin.eu. Тайната BULADMIN_ID_SECRET е същата като USLUGA_PORTAL_TAYNA в id; без нея входът е изключен.
+BULADMIN_ID_ORIGIN = "https://id.buladmin.eu"
+
+# Вътрешна връзка към id: през обикновен адрес Worker не стига до друг Worker в същия домейн.
+[[services]]
+binding = "BULADMIN_ID"
+service = "buladmin-id"
 
 # Ограничение на опитите за вход, регистрация и кодове: до 20 заявки в минута от един IP адрес за всеки вид.
 [[ratelimits]]

@@ -18,6 +18,9 @@ const env = {
   SESSION_SECRET: 'dev-only',
   PASSWORD_PEPPER: 'dev-only',
   MAIL_ENABLED: process.env.DEV_MAIL ? 'true' : 'false',
+  // Общият вход, когато е пуснат локално (хранилище buladmineood/id).
+  BULADMIN_ID_ORIGIN: process.env.BULADMIN_ID_ORIGIN,
+  BULADMIN_ID_SECRET: process.env.BULADMIN_ID_SECRET,
   MAIL_ACCOUNTS: 'accounts@portal.buladmin.eu',
   MAIL_NOREPLY: 'no-reply@portal.buladmin.eu',
   MAIL_DPO: 'dpo@buladmin.eu',
@@ -85,8 +88,8 @@ const MIME = {
 
 createServer(async (req_, res) => {
   const url = new URL(req_.url, ORIGIN);
-  if (url.pathname.startsWith('/api/auth/') && url.pathname.endsWith('/start')) {
-    // Двата бутона на началната страница влизат като нов клиент.
+  if (url.pathname.startsWith('/api/auth/') && url.pathname.endsWith('/start') && !url.pathname.includes('/buladmin/')) {
+    // Бутоните за Google и Microsoft на началната страница влизат като нов клиент.
     url.pathname = '/dev/login';
     url.searchParams.set('as', 'fresh');
   }
