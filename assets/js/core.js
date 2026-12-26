@@ -69,6 +69,7 @@ export function brandHeader({ tag, user } = {}) {
       class: 'btn btn--ghost btn--small', type: 'button',
       onclick: async () => {
         await api('/auth/logout', { method: 'POST' }).catch(() => {});
+        autoLogin.off();
         location.href = '/';
       },
     }, 'Изход'));
@@ -555,7 +556,7 @@ export function identityFields(kind, c = {}) {
 }
 
 export const loginLabel = (c) => {
-  const names = { local: 'Имейл и парола', google: 'Google', microsoft: 'Microsoft' };
+  const names = { local: 'Имейл и парола', google: 'Google', microsoft: 'Microsoft', buladmin: 'Общ вход на БУЛАДМИН' };
   return `${names[c.provider] || c.provider} (${c.loginEmail})`;
 };
 
@@ -578,7 +579,7 @@ export function linkBox(link, note) {
     h('p', { class: 'small' }, 'Линкът е валиден 72 часа и се показва само сега. Изпратете го лично на човека.'));
 }
 
-const PROVIDER_NAMES = { google: 'Google', microsoft: 'Microsoft' };
+const PROVIDER_NAMES = { buladmin: 'Общ вход на БУЛАДМИН', google: 'Google', microsoft: 'Microsoft' };
 
 // Свързани акаунти и смяна на парола; общо за клиенти и оператори с локален профил.
 export function securityCards(security) {
@@ -637,11 +638,13 @@ export function securityCards(security) {
   return [
     h('div', { class: 'card stack' },
       h('h2', {}, 'Свързани акаунти'),
-      h('p', { class: 'small muted' }, 'Свържете Google или Microsoft, за да влизате и с тях, без да въвеждате паролата си.'),
+      h('p', { class: 'small muted' }, security.password
+        ? 'Свържете акаунт, за да влизате и с него, без да въвеждате паролата си.'
+        : 'Свържете общия вход, за да влизате с един профил във всички услуги на БУЛАДМИН.'),
       notice,
-      h('ul', { class: 'linked-list' }, providerRow('google'), providerRow('microsoft')),
+      h('ul', { class: 'linked-list' }, Object.keys(PROVIDER_NAMES).filter((name) => name in security).map(providerRow)),
       linkAlert),
-    h('div', { class: 'card' }, h('h2', { style: 'margin-bottom:16px' }, 'Смяна на парола'), form),
+    security.password && h('div', { class: 'card' }, h('h2', { style: 'margin-bottom:16px' }, 'Смяна на парола'), form),
   ];
 }
 
@@ -849,12 +852,23 @@ export const pageHead = (title, subtitle, ...actions) => h('header', { class: 'p
 
 // --- Рамка на приложението ---
 
+// Автоматичният вход от id.buladmin.eu. Знакът „buladmin_vlyazal“ само казва, че там някой е влязъл.
+// Който е излязъл от портала, не влиза пак сам, докато не влезе веднъж по свое желание.
+const NO_AUTO = 'ba-no-auto-login';
+export const autoLogin = {
+  wanted: () => /(?:^|;\s*)buladmin_vlyazal=1(?:;|$)/.test(document.cookie) && !localStorage.getItem(NO_AUTO),
+  off: () => localStorage.setItem(NO_AUTO, '1'),
+  on: () => localStorage.removeItem(NO_AUTO),
+};
+
 export function mountShell({ tag, user, detail, nav }) {
+  autoLogin.on();
   const main = h('main', { class: 'app__main', id: 'main', tabindex: '-1' });
   main.addEventListener('input', markDirty);
   const navList = h('ul', { class: 'app__nav-list' });
   const logout = async () => {
     await api('/auth/logout', { method: 'POST' }).catch(() => {});
+    autoLogin.off();
     location.href = '/';
   };
   const liveText = h('span', {}, 'Обновява се автоматично');
