@@ -1574,7 +1574,7 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     if (method === 'PATCH' && (m = path.match(/^\/api\/admin\/departments\/([\w-]{1,40})$/))) return updateDepartment(request, m[1]);
     if (method === 'POST' && path === '/api/admin/operators') return inviteOperator(request);
     if ((m = path.match(/^\/api\/admin\/operators\/([^/]{1,200})$/)) && method === 'PATCH') return updateOperator(request, decodeURIComponent(m[1]).toLowerCase());
-    if (method === 'POST' && path === '/api/auth/logout') return json({ ok: true }, 200, { 'set-cookie': cookieHeader(SESSION_COOKIE, '', 0) });
+    if (method === 'POST' && path === '/api/auth/logout') return json({ ok: true, next: env.BULADMIN_ID_ORIGIN ? `${env.BULADMIN_ID_ORIGIN}/izhod/?ot=portal` : '/' }, 200, { 'set-cookie': cookieHeader(SESSION_COOKIE, '', 0) });
     if (method === 'GET' && path === '/api/me') return me(request);
     if (method === 'POST' && path === '/api/register') return register(request);
     if (method === 'PATCH' && path === '/api/profile') return updateProfile(request);
