@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const NAMES = ['SESSION_SECRET', 'PASSWORD_PEPPER', 'GOOGLE_CLIENT_SECRET', 'MS_CERT_PRIVATE_KEY'];
+const NAMES = ['SESSION_SECRET', 'BULADMIN_ID_SECRET', 'MS_CERT_PRIVATE_KEY'];
 const vars = Object.fromEntries(
   readFileSync(new URL('../.dev.vars', import.meta.url), 'utf8')
     .split(/\r?\n/)

@@ -1,9 +1,9 @@
 import {
   api, canRefreshNow, CATEGORY_ICONS, confirmDialog, contactFields, copyButton, emptyState, fatal, field, formatDate, formatSize, formatTime, formValues, formView, h,
   fillField, icon, identityFields, isShown, registerLookup, uploadFile,
-  loginLabel, markClean, mount, mountShell, pageHead, progress, securityCards, showError, showFieldErrors, showUpdateBar, startLive, statusPill, timeAgo,
+  loginLabel, markClean, mount, mountShell, pageHead, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill, timeAgo,
   toast, tracker,
-} from './core.js?v=20ba33a0d7';
+} from './core.js?v=9f837cfe01';
 
 let main;
 let state;
@@ -27,26 +27,6 @@ function page(...children) {
 }
 function loading() {
   if (!silent) main.replaceChildren(h('div', { class: 'loading' }, 'Зареждане…'));
-}
-
-function verificationBanner() {
-  if (!state.me.needsEmailVerification) return null;
-  return h('div', { class: 'alert alert--warn banner' },
-    icon('mail'),
-    h('div', { class: 'banner__text' },
-      h('strong', {}, 'Потвърдете имейла си'),
-      h('p', {}, `Изпратихме линк до ${state.me.identity.email}. Без потвърждение не можете да подавате заявки.`)),
-    h('button', {
-      class: 'btn btn--ghost btn--small', type: 'button',
-      onclick: async () => {
-        try {
-          await api('/auth/resend-verification', { method: 'POST' });
-          toast('Изпратихме нов линк. Проверете и папката за нежелана поща.');
-        } catch (err) {
-          toast(err.message, 'error');
-        }
-      },
-    }, 'Изпратете отново'));
 }
 
 const requestCard = (r) => h('a', { class: 'req-card', href: `#/r/${r.id}` },
@@ -625,7 +605,7 @@ async function viewProfile() {
       h('div', { class: 'banner__text' }, h('strong', {}, 'Промяната е отказана'), h('p', {}, `${lastRejected.changedFields}. Причина: ${lastRejected.reason}`))),
     h('div', { class: 'stack narrow' },
       h('div', { class: 'card' }, h('h2', { class: 'card__title' }, 'Лични данни и контакт'), form),
-      state.me.security && securityCards(state.me.security)),
+      profileCard()),
   );
 }
 
@@ -743,7 +723,7 @@ async function init() {
   const me = await api('/me');
   if (!me.authenticated) return location.replace('/');
   if (me.operator && !me.client) return location.replace('/admin.html');
-  if (me.needsEmailVerification || !me.client) return location.replace('/register.html');
+  if (!me.client) return location.replace('/register.html');
   const meta = await api('/meta');
   state = { me, meta, client: me.client };
   const shell = mountShell({

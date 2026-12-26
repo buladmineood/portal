@@ -2,7 +2,7 @@ import {
   CATALOG, CONSENT_VERSION, FORMS, MAX_FORM_CHARS, PRIVACY_RIGHTS, PRIVACY_STATUSES, SERVICE_FORMS, STATUSES,
 } from './catalog.js';
 import {
-  b64url, hashPassword, randomCode, randomDigits, randomToken, safeEqual, sha256, signToken, verifyPassword, verifyToken,
+  b64url, randomCode, randomDigits, randomToken, safeEqual, sha256, signToken, verifyToken,
 } from './crypto.js';
 import { renderEmail } from './email.js';
 import {
@@ -12,7 +12,7 @@ import { beginLogin, completeLogin, isProvider } from './oauth.js';
 import { checkPerson, compareWithClient, lookupEik, MIN_SEARCH_LENGTH, PERSON_NAME_PATTERN, searchByName } from './registers.js';
 import schema from './schema.json' with { type: 'json' };
 import {
-  clean, displayName, isValidEgnOrLnch, isValidEik, isValidEmail, maskEgn, maskFormData, passwordError, validateForm, validateRegistration,
+  clean, displayName, isValidEgnOrLnch, isValidEik, isValidEmail, maskEgn, maskFormData, validateForm, validateRegistration,
 } from './validate.js';
 
 export const SESSION_COOKIE = '__Host-ba_session';
@@ -23,18 +23,10 @@ const MAX_BODY = 32 * 1024;
 const DAY_MS = 24 * 3600 * 1000;
 const MAX_REQUESTS_PER_DAY = 10;
 const MAX_MESSAGES_PER_DAY = 30;
-const MAX_FAILED_LOGINS = 5;
-const LOCK_MS = 15 * 60 * 1000;
-const LINK_TTL_MS = 72 * 3600 * 1000;
-const RESET_TTL_MS = 3600 * 1000;
-const VERIFY_TTL_MS = 7 * 24 * 3600 * 1000;
-const MAIL_THROTTLE_MS = 5 * 60 * 1000;
 const CLIENT_LABELS = Object.fromEntries(schema.clients.columns.map((c) => [c.name, c.label]));
 const SENSITIVE_FIELDS = ['egn', 'representativeEgn'];
 const MAX_OPEN_PRIVACY_REQUESTS = 5;
 const PRIVACY_CLOSED = ['Изпълнено', 'Отказано'];
-const PROVIDER_COLUMN = { google: 'googleId', microsoft: 'microsoftId', buladmin: 'buladminId' };
-const TOKEN_TABLE = { o: 'operators', c: 'accounts' };
 const ADMIN_ROLE = 'Администратор';
 
 class HttpError extends Error {
@@ -176,8 +168,8 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
   }
   const requestUrl = (id) => `${env.PORTAL_ORIGIN}/account.html#/r/${id}`;
 
-  // Локалните сесии се сверяват с таблицата при всяка заявка, така че смяна на парола
-  // и деактивиране на оператор прекратяват отворените сесии веднага.
+  // Сесиите на оператори и на старите профили с парола се сверяват с таблицата при всяка заявка,
+  // така че деактивиране на оператор прекратява отворените сесии веднага.
   async function getSession(request) {
     const session = await verifyToken(readCookie(request, SESSION_COOKIE), env.SESSION_SECRET, now().getTime());
     if (!session) return null;
@@ -186,6 +178,7 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       const [row] = await store.find(table, 'id', session.principalId);
       if (!row || String(row.sessionVersion || '0') !== session.ver) return null;
       if (table === 'operators' && row.isActive !== 'Да') return null;
+      if (table === 'accounts' && mailEnabled && !row.emailVerifiedAt) return null;
       session.principal = row;
     }
     return session;
@@ -203,8 +196,6 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
   const sessionCookie = async (payload) =>
     cookieHeader(SESSION_COOKIE, await signToken(payload, env.SESSION_SECRET, SESSION_TTL, now().getTime()), SESSION_TTL);
 
-  const principalTable = (session) => (session.provider === 'operator' ? 'operators' : 'accounts');
-
   async function requireSession(request) {
     const session = await getSession(request);
     if (!session) throw new HttpError(401, 'Моля, влезте в профила си.');
@@ -214,28 +205,18 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
   async function findClient(session) {
     const [client] = await store.find('clients', 'identity', session.sub);
     if (client || session.provider !== 'buladmin') return client || null;
-    // Клиент, който преди е влизал направо с Google или Microsoft и после е свързал общия вход.
-    const [linked] = await store.find('clients', PROVIDER_COLUMN.buladmin, session.sub);
+    // Клиент отпреди общия вход: пази стария си ключ, а профилът от id е записан отделно.
+    const [linked] = await store.find('clients', 'buladminId', session.sub);
     return linked || null;
   }
 
-  // Регистрация с имейл и парола е завършена едва след потвърждение на адреса.
-  const needsVerification = (session) => mailEnabled && session.provider === 'local' && !session.principal?.emailVerifiedAt;
-  function requireVerified(session) {
-    if (needsVerification(session)) {
-      throw new HttpError(403, 'Първо потвърдете имейла си с линка, който Ви изпратихме.');
-    }
-  }
-
   async function requireClient(session) {
-    requireVerified(session);
     const client = await findClient(session);
     if (!client) throw new HttpError(403, 'Първо завършете регистрацията.');
     return client;
   }
 
-  // Операторските акаунти са отделни от клиентските и се създават само с покана.
-  // Самата регистрация на клиент с чужд служебен имейл никога не дава достъп до администрацията.
+  // Операторите се добавят само с покана от администратор и се познават по доказания имейл от общия вход.
   const findOperator = (session) => (session.provider === 'operator' ? session.principal : null);
 
   function requireOperator(session) {
@@ -272,67 +253,17 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
 
   // --- Вход ---
 
-  async function flowStart(provider, link, silent = false) {
-    const { flow, url } = await beginLogin(env, provider, { silent, linking: !!link });
-    const token = await signToken({ ...flow, link, silent }, env.SESSION_SECRET, FLOW_TTL, now().getTime());
-    return { url, cookie: cookieHeader(FLOW_COOKIE, token, FLOW_TTL) };
-  }
-
   async function authStart(provider, silent) {
-    const { url, cookie } = await flowStart(provider, undefined, provider === 'buladmin' && silent);
-    return redirect(url, [cookie]);
-  }
-
-  // Какво се свързва: профил с парола или, само за общия вход, клиент с Google или Microsoft.
-  // Операторите не влизат през общия вход: техният вход е отделен.
-  async function linkTarget(session, provider) {
-    if (provider === 'buladmin' && session.provider === 'operator') throw new HttpError(403, 'Операторите влизат със служебния си профил.');
-    if (session.principal) return { table: principalTable(session), id: session.principalId };
-    const client = provider === 'buladmin' && session.provider !== 'buladmin' && (await findClient(session));
-    if (!client) throw new HttpError(403, 'Свързването е само за профили с парола.');
-    return { table: 'clients', id: client.id };
-  }
-
-  // POST, а не линк: чужд сайт не може да започне свързване от името на потребителя.
-  async function linkStart(request, provider) {
-    const session = await requireSession(request);
-    const { url, cookie } = await flowStart(provider, await linkTarget(session, provider));
-    return json({ url }, 200, { 'set-cookie': cookie });
-  }
-
-  async function unlink(request, provider) {
-    const session = await requireSession(request);
-    const { table, id } = await linkTarget(session, provider);
-    await store.update(table, id, { [PROVIDER_COLUMN[provider]]: '' });
-    return json({ ok: true });
-  }
-
-  async function identityInUse(provider, sub) {
-    const column = PROVIDER_COLUMN[provider];
-    const found = await Promise.all([
-      store.find(provider === 'buladmin' ? 'clients' : 'operators', column, sub),
-      store.find('accounts', column, sub),
-      store.find('clients', 'identity', sub),
-    ]);
-    return found.some((rows) => rows.length > 0);
-  }
-
-  async function completeLink(request, provider, flow, identity, clearFlow) {
-    const page = flow.link.table === 'operators' ? '/admin.html' : '/account.html';
-    const hash = flow.link.table === 'operators' ? '#/me' : '#/profile';
-    const session = await getSession(request);
-    const target = session && (await linkTarget(session, provider).catch(() => null));
-    if (target?.table !== flow.link.table || target.id !== flow.link.id) return redirect('/?error=login', [clearFlow]);
-    if (await identityInUse(provider, identity.sub)) return redirect(`${page}?linked=used${hash}`, [clearFlow]);
-    await store.update(flow.link.table, flow.link.id, { [PROVIDER_COLUMN[provider]]: identity.sub });
-    return redirect(`${page}?linked=ok${hash}`, [clearFlow]);
+    const { flow, url } = await beginLogin(env, provider, { silent });
+    const token = await signToken({ ...flow, silent }, env.SESSION_SECRET, FLOW_TTL, now().getTime());
+    return redirect(url, [cookieHeader(FLOW_COOKIE, token, FLOW_TTL)]);
   }
 
   async function authCallback(request, provider, url) {
     const clearFlow = cookieHeader(FLOW_COOKIE, '', 0);
     const flow = await verifyToken(readCookie(request, FLOW_COOKIE), env.SESSION_SECRET, now().getTime());
-    // Тихият вход не е поискан от човека, затова не показва грешка, а само формата за вход.
-    const failed = () => redirect(flow?.silent ? '/?sso=none' : '/?error=login', [clearFlow]);
+    // Тихият вход не е поискан от човека, затова не показва грешка, а продължава към обикновения вход.
+    const failed = (reason = 'login') => redirect(flow?.silent ? '/?sso=none' : `/?error=${reason}`, [clearFlow]);
     const state = url.searchParams.get('state');
     const code = url.searchParams.get('code');
     if (!flow || flow.provider !== provider || !code || !safeEqual(state, flow.state)) return failed();
@@ -344,226 +275,51 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       console.error('login failed', provider, err.message);
       return failed();
     }
-    if (flow.link) return completeLink(request, provider, flow, identity, clearFlow);
 
-    const column = PROVIDER_COLUMN[provider];
-    const [operator] = provider === 'buladmin' ? [] : await store.find('operators', column, identity.sub);
+    const email = identity.email.toLowerCase();
+    const [operator] = email ? await store.find('operators', 'id', email) : [];
     if (operator) {
-      if (operator.isActive !== 'Да') return failed();
-      // Кодът по имейл важи и при вход с Google или Microsoft.
-      if (mfaRequired(operator)) {
+      if (operator.isActive !== 'Да') return failed('inactive');
+      // Код от телефона в общия вход стига; иначе операторът въвежда код от служебната си поща.
+      if (mfaRequired(operator) && !identity.mfa) {
+        if (flow.silent) return failed();
         try {
           return redirect('/operator.html#mfa', [clearFlow, await startMfa(operator)]);
         } catch {
-          return redirect('/operator.html?error=mfa', [clearFlow]);
+          return failed('mfa');
         }
       }
       return redirect('/admin.html', [clearFlow, await sessionCookie(principalSession('operators', operator))]);
     }
-    const [account] = await store.find('accounts', column, identity.sub);
-    const session = account ? principalSession('accounts', account) : identity;
-    const client = await findClient(session);
-    // Може да има стар профил в портала с друг вход: не му отваряме втори, без да е избрал.
-    if (flow.silent && !account && !client) return redirect('/?sso=new', [clearFlow]);
-    const cookies = [clearFlow, await sessionCookie(session)];
-    return redirect(client ? '/account.html' : '/register.html', cookies);
+
+    let client = await findClient(identity);
+    if (!client && email) {
+      const old = await claimOldProfile(identity.sub, email);
+      if (old === 'conflict') return failed('exists');
+      client = old;
+    }
+    return redirect(client ? '/account.html' : '/register.html', [clearFlow, await sessionCookie(identity)]);
   }
 
-  // --- Локални акаунти ---
-
-  async function signup(request) {
-    const body = await readBody(request);
-    const email = clean(body.email, 200).toLowerCase();
-    const password = typeof body.password === 'string' ? body.password : '';
-    const errors = {};
-    if (!isValidEmail(email)) errors.email = 'Въведете валиден имейл.';
-    const weak = passwordError(password);
-    if (weak) errors.password = weak;
-    failIfErrors(errors);
-    if ((await store.find('accounts', 'email', email)).length) {
-      throw new HttpError(409, 'Вече има профил с този имейл. Влезте в него.', { email: 'Вече има профил с този имейл.' });
+  // Клиент отпреди общия вход (парола, Google или Microsoft) си получава данните по доказания имейл.
+  // Връща клиента, null или 'conflict', когато изборът не е еднозначен и трябва да го направи човек.
+  async function claimOldProfile(sub, email) {
+    const old = (await store.list('clients')).filter((c) => !String(c.identity).startsWith('buladmin:'));
+    // Профил с парола, към който общият вход вече е свързан от самия клиент, важи и при друг имейл.
+    const [account] = await store.find('accounts', 'buladminId', sub);
+    const linked = account && old.find((c) => c.identity === `local:${account.id}`);
+    if (linked) {
+      await store.update('clients', linked.id, { buladminId: sub });
+      return { ...linked, buladminId: sub };
     }
-    const account = {
-      id: `A-${crypto.randomUUID()}`,
-      createdAt: nowIso(),
-      email,
-      passwordHash: await hashPassword(password, env.PASSWORD_PEPPER),
-      sessionVersion: '0',
-      failedLogins: '0',
-    };
-    await store.create('accounts', account);
-    await sendVerification(account);
-    return json({ ok: true }, 201, { 'set-cookie': await sessionCookie(principalSession('accounts', account)) });
-  }
-
-  async function passwordLogin(request, table) {
-    const body = await readBody(request);
-    const email = clean(body.email, 200).toLowerCase();
-    const password = typeof body.password === 'string' ? body.password.slice(0, 128) : '';
-    const [row] = await store.find(table, table === 'operators' ? 'id' : 'email', email);
-    const rejected = new HttpError(401, 'Грешен имейл или парола.');
-
-    if (row?.lockedUntil && Date.parse(row.lockedUntil) > now().getTime()) {
-      throw new HttpError(429, 'Твърде много грешни опити. Опитайте отново след 15 минути.');
-    }
-    const ok = await verifyPassword(password, row?.passwordHash, env.PASSWORD_PEPPER);
-    if (!row) throw rejected;
-    if (!ok) {
-      const failures = Number(row.failedLogins || 0) + 1;
-      await store.update(table, row.id, failures >= MAX_FAILED_LOGINS
-        ? { failedLogins: '0', lockedUntil: new Date(now().getTime() + LOCK_MS).toISOString() }
-        : { failedLogins: String(failures) });
-      throw rejected;
-    }
-    if (table === 'operators' && row.isActive !== 'Да') throw rejected;
-    if (Number(row.failedLogins || 0) > 0 || row.lockedUntil) {
-      await store.update(table, row.id, { failedLogins: '0', lockedUntil: '' });
-    }
-    // Паролата е вярна, но операторът влиза едва след кода от имейла.
-    if (table === 'operators' && mfaRequired(row)) {
-      return json({ mfaRequired: true }, 200, { 'set-cookie': await startMfa(row) });
-    }
-    return json({ ok: true }, 200, { 'set-cookie': await sessionCookie(principalSession(table, row)) });
+    const own = old.filter((c) => String(c.loginEmail || '').toLowerCase() === email);
+    if (!own.length) return null;
+    if (own.length > 1 || own[0].buladminId) return 'conflict';
+    await store.update('clients', own[0].id, { buladminId: sub });
+    return { ...own[0], buladminId: sub };
   }
 
   const hashToken = async (token) => b64url(await sha256(token));
-
-  // Еднократен линк за покана или нова парола. В таблицата стои само хешът му.
-  async function issueSetupLink(table, id, ttlMs = LINK_TTL_MS) {
-    const prefix = table === 'operators' ? 'o' : 'c';
-    const token = `${prefix}.${randomToken()}`;
-    await store.update(table, id, {
-      resetTokenHash: await hashToken(token),
-      resetExpires: new Date(now().getTime() + ttlMs).toISOString(),
-      resetSentAt: now().toISOString(),
-    });
-    return `${env.PORTAL_ORIGIN}/set-password.html#t=${token}`;
-  }
-
-  // --- Потвърждение на имейл и забравена парола ---
-
-  async function sendVerification(account) {
-    if (!mailEnabled) return false;
-    const token = `v.${randomToken()}`;
-    await store.update('accounts', account.id, {
-      verifyTokenHash: await hashToken(token),
-      verifyExpires: new Date(now().getTime() + VERIFY_TTL_MS).toISOString(),
-    });
-    return sendMail(env.MAIL_ACCOUNTS, account.email, 'Потвърдете имейла си за портала на БУЛАДМИН', {
-      title: 'Потвърдете имейла си',
-      paragraphs: [
-        'Благодарим Ви, че се регистрирахте в портала на БУЛАДМИН.',
-        'Потвърдете, че този адрес е Ваш, за да завършите регистрацията и да подавате заявки.',
-      ],
-      action: { label: 'Потвърдете имейла', url: `${env.PORTAL_ORIGIN}/verify-email.html#t=${token}` },
-      note: 'Линкът важи 7 дни. Ако не сте се регистрирали Вие, не правете нищо и профилът няма да бъде активиран.',
-    });
-  }
-
-  async function resendVerification(request) {
-    const session = await requireSession(request);
-    const account = session.provider === 'local' ? session.principal : null;
-    if (!account) throw new HttpError(403, 'Този профил няма нужда от потвърждение.');
-    if (account.emailVerifiedAt) return json({ ok: true });
-    const sentAt = Date.parse(account.verifyExpires) - VERIFY_TTL_MS;
-    if (sentAt > now().getTime() - MAIL_THROTTLE_MS) {
-      throw new HttpError(429, 'Вече изпратихме линк. Проверете пощата си и папката за нежелана поща или опитайте след 5 минути.');
-    }
-    await sendVerification(account);
-    return json({ ok: true });
-  }
-
-  async function verifyEmail(request) {
-    const body = await readBody(request);
-    const token = typeof body.token === 'string' ? body.token : '';
-    const [row] = token ? await store.find('accounts', 'verifyTokenHash', await hashToken(token)) : [];
-    if (!row || !(Date.parse(row.verifyExpires) > now().getTime())) {
-      throw new HttpError(400, 'Линкът не е валиден: може да е непълен, вече използван или изтекъл.');
-    }
-    await store.update('accounts', row.id, { emailVerifiedAt: nowIso(), verifyTokenHash: '', verifyExpires: '' });
-    return json({ ok: true });
-  }
-
-  // Отговорът е еднакъв и работата е на заден план, за да не издава дали имейлът е регистриран.
-  async function forgotPassword(request, ctx) {
-    const body = await readBody(request);
-    const email = clean(body.email, 200).toLowerCase();
-    const table = body.operator === true ? 'operators' : 'accounts';
-    const work = (async () => {
-      const [row] = await store.find(table, table === 'operators' ? 'id' : 'email', email);
-      if (!row || (table === 'operators' && row.isActive !== 'Да')) return;
-      if (Date.parse(row.resetSentAt) > now().getTime() - MAIL_THROTTLE_MS) return;
-      const link = await issueSetupLink(table, row.id, RESET_TTL_MS);
-      await sendMail(env.MAIL_ACCOUNTS, email, 'Нова парола за портала на БУЛАДМИН', {
-        title: 'Нова парола',
-        paragraphs: ['Получихме заявка за нова парола за Вашия профил в портала на БУЛАДМИН.'],
-        action: { label: 'Задайте нова парола', url: link },
-        note: 'Линкът важи 1 час и може да се използва веднъж. Ако не сте поискали нова парола, не правете нищо: паролата Ви остава същата.',
-      });
-    })().catch((err) => console.error('forgot failed', err.message));
-    if (ctx?.waitUntil) ctx.waitUntil(work);
-    else await work;
-    return json({ ok: true });
-  }
-
-  // Изпраща линка по имейл; ако това не успее, го връща, за да го предаде операторът сам.
-  async function deliverLink(to, subject, message, link) {
-    const emailed = await sendMail(env.MAIL_ACCOUNTS, to, subject, {
-      ...message,
-      action: { label: message.actionLabel, url: link },
-      note: 'Линкът може да се използва веднъж и важи 72 часа. Ако не очаквате този имейл, не правете нищо.',
-    });
-    return emailed ? { emailed: true, to } : { emailed: false, link };
-  }
-
-  async function setPasswordWithToken(request) {
-    const body = await readBody(request);
-    const token = typeof body.token === 'string' ? body.token : '';
-    const password = typeof body.password === 'string' ? body.password : '';
-    const weak = passwordError(password);
-    if (weak) throw new HttpError(422, weak, { password: weak });
-    const table = TOKEN_TABLE[token.split('.')[0]];
-    const invalid = new HttpError(400, 'Линкът е невалиден или изтекъл. Поискайте нов.');
-    if (!table) throw invalid;
-    const [row] = await store.find(table, 'resetTokenHash', await hashToken(token));
-    if (!row || !(Date.parse(row.resetExpires) > now().getTime())) throw invalid;
-    const patch = {
-      passwordHash: await hashPassword(password, env.PASSWORD_PEPPER),
-      sessionVersion: String(Number(row.sessionVersion || 0) + 1),
-      failedLogins: '0',
-      lockedUntil: '',
-      resetTokenHash: '',
-      resetExpires: '',
-    };
-    // Линкът е стигнал до притежателя на адреса, затова имейлът вече е потвърден.
-    if (table === 'accounts' && !row.emailVerifiedAt) patch.emailVerifiedAt = nowIso();
-    await store.update(table, row.id, patch);
-    return json(
-      { destination: table === 'operators' ? '/admin.html' : '/account.html' },
-      200,
-      { 'set-cookie': await sessionCookie(principalSession(table, { ...row, ...patch })) },
-    );
-  }
-
-  async function changePassword(request) {
-    const session = await requireSession(request);
-    if (!session.principal) throw new HttpError(403, 'Този профил влиза с Google или Microsoft.');
-    const body = await readBody(request);
-    const password = typeof body.password === 'string' ? body.password : '';
-    const weak = passwordError(password);
-    if (weak) throw new HttpError(422, weak, { password: weak });
-    const ok = await verifyPassword(String(body.current || '').slice(0, 128), session.principal.passwordHash, env.PASSWORD_PEPPER);
-    if (!ok) throw new HttpError(422, 'Текущата парола не е вярна.', { current: 'Текущата парола не е вярна.' });
-    const table = principalTable(session);
-    const patch = {
-      passwordHash: await hashPassword(password, env.PASSWORD_PEPPER),
-      sessionVersion: String(Number(session.principal.sessionVersion || 0) + 1),
-    };
-    await store.update(table, session.principalId, patch);
-    return json({ ok: true }, 200, {
-      'set-cookie': await sessionCookie(principalSession(table, { ...session.principal, ...patch })),
-    });
-  }
 
   // --- Управление на оператори (само администратор) ---
 
@@ -575,9 +331,6 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     department: o.department || '',
     jobTitle: o.jobTitle || '',
     mfa: o.mfaEnabled !== 'Не',
-    pendingSetup: !o.passwordHash,
-    google: !!o.googleId,
-    microsoft: !!o.microsoftId,
   });
 
   async function inviteOperator(request) {
@@ -597,15 +350,16 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       throw new HttpError(409, 'Вече има оператор с този имейл.', { email: 'Вече има оператор с този имейл.' });
     }
     await store.create('operators', {
-      id: email, fullName, role, department, jobTitle, isActive: 'Да', mfaEnabled: 'Да', sessionVersion: '0', failedLogins: '0',
+      id: email, fullName, role, department, jobTitle, isActive: 'Да', mfaEnabled: 'Да', sessionVersion: '0',
     });
-    const link = await issueSetupLink('operators', email);
-    return json(await deliverLink(email, 'Покана за портала на БУЛАДМИН', {
+    const emailed = await sendMail(env.MAIL_ACCOUNTS, email, 'Покана за портала на БУЛАДМИН', {
       title: 'Покана за портала',
-      paragraphs: [`Здравейте, ${fullName},`, 'Поканени сте като оператор в портала на БУЛАДМИН. Задайте парола, за да влезете за първи път.'],
+      paragraphs: [`Здравейте, ${fullName},`, 'Поканени сте като оператор в портала на БУЛАДМИН. Влезте с профила си в БУЛАДМИН, който е с този имейл. Ако още нямате такъв, ще го създадете при входа.'],
       details: [['Имейл за вход', email], ['Роля', role]],
-      actionLabel: 'Задайте парола',
-    }, link), 201);
+      action: { label: 'Влезте в портала', url: `${env.PORTAL_ORIGIN}/` },
+      note: 'Ако не очаквате този имейл, не правете нищо.',
+    });
+    return json({ emailed, to: email }, 201);
   }
 
   // Празно = без отдел; null = несъществуващ или неактивен отдел.
@@ -636,17 +390,6 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     if (body.mfaEnabled === 'Да' || body.mfaEnabled === 'Не') patch.mfaEnabled = body.mfaEnabled;
     if (Object.keys(patch).length) await store.update('operators', id, patch);
     return json({ operator: publicOperator({ ...row, ...patch }) });
-  }
-
-  async function operatorResetLink(request, id) {
-    requireAdmin(await requireSession(request));
-    if (!(await store.find('operators', 'id', id)).length) throw new HttpError(404, 'Операторът не е намерен.');
-    const link = await issueSetupLink('operators', id);
-    return json(await deliverLink(id, 'Нова парола за портала на БУЛАДМИН', {
-      title: 'Нова парола',
-      paragraphs: ['Администраторът на портала Ви изпрати линк за нова парола.'],
-      actionLabel: 'Задайте нова парола',
-    }, link));
   }
 
   // --- Отдели (само администратор) ---
@@ -722,7 +465,7 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       title: 'Код за вход в портала',
       paragraphs: [`Здравейте, ${operator.fullName || operator.id},`, 'Въведете този код, за да завършите входа в операторската част на портала.'],
       code,
-      note: 'Кодът важи 10 минути. Ако не сте се опитвали да влезете, някой знае паролата Ви: сменете я веднага и уведомете администратора.',
+      note: 'Кодът важи 10 минути. Ако не сте се опитвали да влезете, някой друг има достъп до профила Ви в БУЛАДМИН: сменете паролата си и уведомете администратора.',
     });
     if (!sent) throw new HttpError(503, 'Не успяхме да изпратим кода за вход. Опитайте отново след малко.');
     const ticket = await signToken(
@@ -771,22 +514,6 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       throw new HttpError(429, 'Изчакайте минута, преди да поискате нов код.');
     }
     return json({ ok: true }, 200, { 'set-cookie': await startMfa(operator) });
-  }
-
-  // Няма автоматичен имейл, затова клиент със забравена парола се обажда на оператор,
-  // който проверява самоличността му и му изпраща този линк.
-  async function clientResetLink(request, id) {
-    requireOperator(await requireSession(request));
-    const [client] = await store.find('clients', 'id', id);
-    if (!client) throw new HttpError(404, 'Клиентът не е намерен.');
-    if (!client.identity.startsWith('local:')) throw new HttpError(422, 'Този клиент влиза с Google или Microsoft и няма парола.');
-    const accountId = client.identity.slice('local:'.length);
-    const link = await issueSetupLink('accounts', accountId);
-    return json(await deliverLink(client.loginEmail, 'Нова парола за портала на БУЛАДМИН', {
-      title: 'Нова парола',
-      paragraphs: ['По Ваша молба служител на БУЛАДМИН Ви изпрати линк за нова парола.'],
-      actionLabel: 'Задайте нова парола',
-    }, link));
   }
 
   // --- Клиентски данни (оператори) ---
@@ -919,25 +646,12 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     if (!session) return json({ authenticated: false });
     const client = await findClient(session);
     const operator = findOperator(session);
-    const principal = session.principal;
-    const unified = isProvider('buladmin', env);
-    // Клиентът с Google или Microsoft вижда само общия вход; останалото е за профилите с парола.
-    const security = principal
-      ? {
-        password: true, google: !!principal.googleId, microsoft: !!principal.microsoftId,
-        ...(unified && !operator && { buladmin: !!principal.buladminId }),
-      }
-      : unified && client && session.provider !== 'buladmin' ? { buladmin: !!client.buladminId } : undefined;
     return json({
-      security,
-      needsEmailVerification: mailEnabled && session.provider === 'local' && !principal.emailVerifiedAt,
       authenticated: true,
       identity: {
         provider: session.provider,
         email: session.email,
         name: session.name,
-        firstName: session.firstName,
-        lastName: session.lastName,
       },
       client: client && publicClient(client),
       operator: operator && {
@@ -949,7 +663,6 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
 
   async function register(request) {
     const session = await requireSession(request);
-    requireVerified(session);
     if (await findClient(session)) throw new HttpError(409, 'Този акаунт вече е регистриран.');
     const { fields, errors } = validateRegistration(await readBody(request));
     failIfErrors(errors);
@@ -1527,9 +1240,6 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
   async function createRequest(request) {
     const session = await requireSession(request);
     const client = await requireClient(session);
-    if (mailEnabled && session.provider === 'local' && !session.principal.emailVerifiedAt) {
-      throw new HttpError(403, 'Първо потвърдете имейла си с линка, който Ви изпратихме.');
-    }
     const body = await readBody(request, MAX_FORM_CHARS + 8000);
     const serviceCategory = clean(body.serviceCategory, 100);
     const service = clean(body.service, 100);
@@ -1847,9 +1557,6 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     if (method === 'POST' && (m = path.match(/^\/api\/admin\/clients\/([\w-]{1,60})\/export$/))) return exportClient(request, m[1]);
     if (method === 'POST' && (m = path.match(/^\/api\/admin\/changes\/([\w-]{1,60})\/reveal$/))) return revealChange(request, m[1]);
     if (method === 'POST' && (m = path.match(/^\/api\/admin\/changes\/([\w-]{1,60})$/))) return decideChange(request, m[1]);
-    if (method === 'POST' && path === '/api/auth/forgot') return forgotPassword(request, ctx);
-    if (method === 'POST' && path === '/api/auth/verify-email') return verifyEmail(request);
-    if (method === 'POST' && path === '/api/auth/resend-verification') return resendVerification(request);
     if ((m = path.match(/^\/api\/admin\/clients\/([\w-]{1,60})$/))) {
       if (method === 'GET') return adminGetClient(request, m[1]);
       if (method === 'PATCH') return adminUpdateClient(request, m[1]);
@@ -1861,28 +1568,12 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     if (method === 'POST' && path === '/api/admin/registers/person') return adminCheckPerson(request);
     if (method === 'GET' && (m = path.match(/^\/api\/auth\/(\w+)\/start$/)) && isProvider(m[1], env)) return authStart(m[1], url.searchParams.get('silent') === '1');
     if (method === 'GET' && (m = path.match(/^\/api\/auth\/(\w+)\/callback$/)) && isProvider(m[1], env)) return authCallback(request, m[1], url);
-    // Всичко, което проверява пароли, кодове или линкове, минава през ограничението на опитите.
-    if (method === 'POST' && /^\/api\/auth\/(signup|login|operator-login|set-password|verify-email|resend-verification|forgot)$/.test(path)) {
-      await rateLimit(request, path.split('/').pop());
-    }
-    if (method === 'POST' && path === '/api/auth/signup') return signup(request);
-    if (method === 'POST' && path === '/api/auth/login') return passwordLogin(request, 'accounts');
-    if (method === 'POST' && path === '/api/auth/operator-login') return passwordLogin(request, 'operators');
     if (method === 'POST' && path === '/api/auth/operator-mfa') return verifyMfa(request);
     if (method === 'POST' && path === '/api/auth/operator-mfa/resend') return resendMfa(request);
     if (method === 'POST' && path === '/api/admin/departments') return createDepartment(request);
     if (method === 'PATCH' && (m = path.match(/^\/api\/admin\/departments\/([\w-]{1,40})$/))) return updateDepartment(request, m[1]);
-    if (method === 'POST' && path === '/api/auth/set-password') return setPasswordWithToken(request);
-    if (method === 'POST' && path === '/api/account/password') return changePassword(request);
-    if (method === 'POST' && (m = path.match(/^\/api\/account\/link\/(\w+)$/)) && isProvider(m[1], env)) return linkStart(request, m[1]);
-    if (method === 'POST' && (m = path.match(/^\/api\/account\/unlink\/(\w+)$/)) && isProvider(m[1], env)) return unlink(request, m[1]);
     if (method === 'POST' && path === '/api/admin/operators') return inviteOperator(request);
-    if ((m = path.match(/^\/api\/admin\/operators\/([^/]{1,200})(\/reset)?$/))) {
-      const id = decodeURIComponent(m[1]).toLowerCase();
-      if (method === 'PATCH' && !m[2]) return updateOperator(request, id);
-      if (method === 'POST' && m[2]) return operatorResetLink(request, id);
-    }
-    if (method === 'POST' && (m = path.match(/^\/api\/admin\/clients\/([\w-]{1,60})\/reset$/))) return clientResetLink(request, m[1]);
+    if ((m = path.match(/^\/api\/admin\/operators\/([^/]{1,200})$/)) && method === 'PATCH') return updateOperator(request, decodeURIComponent(m[1]).toLowerCase());
     if (method === 'POST' && path === '/api/auth/logout') return json({ ok: true }, 200, { 'set-cookie': cookieHeader(SESSION_COOKIE, '', 0) });
     if (method === 'GET' && path === '/api/me') return me(request);
     if (method === 'POST' && path === '/api/register') return register(request);

@@ -22,10 +22,8 @@ const certEnv = {
 const env = {
   PORTAL_ORIGIN: ORIGIN,
   SESSION_SECRET: 'test-secret',
-  OPERATOR_TENANT_ID: TENANT,
-  GOOGLE_CLIENT_ID: 'g-id',
-  GOOGLE_CLIENT_SECRET: 'g-secret',
-  PASSWORD_PEPPER: 'test-pepper',
+  BULADMIN_ID_ORIGIN: 'https://id.test',
+  BULADMIN_ID_SECRET: 'tayna',
   ...certEnv,
 };
 
@@ -225,78 +223,7 @@ test('лимит за нови заявки', async () => {
   assert.equal((await call(app, 'POST', '/api/requests', { as: 'alice', body: newRequest })).status, 429);
 });
 
-// --- Вход с доставчик ---
-
-const jwt = (claims) => `h.${b64url(new TextEncoder().encode(JSON.stringify(claims)))}.s`;
-const tokenFetch = (claims) => async () => new Response(JSON.stringify({ id_token: jwt(claims) }), { status: 200 });
-
-async function startFlow(app, provider) {
-  const res = await app(new Request(`${ORIGIN}/api/auth/${provider}/start`));
-  assert.equal(res.status, 302);
-  const url = new URL(res.headers.get('location'));
-  assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
-  return {
-    cookie: res.headers.get('set-cookie').split(';')[0],
-    state: url.searchParams.get('state'),
-    nonce: url.searchParams.get('nonce'),
-  };
-}
-
-async function finishFlow(provider, claimsFor, { tamperState = false } = {}) {
-  let nonce;
-  const { app, store } = setup(async (...args) => tokenFetch(claimsFor(nonce))(...args));
-  const flow = await startFlow(app, provider);
-  nonce = flow.nonce;
-  const state = tamperState ? 'wrong' : flow.state;
-  const res = await app(new Request(`${ORIGIN}/api/auth/${provider}/callback?code=abc&state=${state}`, {
-    headers: { cookie: flow.cookie },
-  }));
-  return { res, store, app };
-}
-
-const future = () => Math.floor(Date.now() / 1000) + 600;
-const googleClaims = (nonce) => ({
-  iss: 'https://accounts.google.com', aud: 'g-id', exp: future(), nonce, sub: 'g1',
-  email: 'new@example.com', email_verified: true, name: 'Нов Клиент',
-});
-const msClaims = (nonce) => ({
-  iss: `https://login.microsoftonline.com/${TENANT}/v2.0`, tid: TENANT, aud: 'm-id', exp: future(), nonce, sub: 'm1',
-  preferred_username: 'op@bulmail.eu', name: 'Оп',
-});
-
-test('Google: нов потребител отива на регистрация със сесия', async () => {
-  const { res } = await finishFlow('google', googleClaims);
-  assert.equal(res.status, 302);
-  assert.equal(res.headers.get('location'), '/register.html');
-  const cookies = res.headers.getSetCookie().join('\n');
-  assert.ok(cookies.includes(`${SESSION_COOKIE}=`));
-  assert.ok(/HttpOnly/.test(cookies) && /Secure/.test(cookies) && /SameSite=Lax/.test(cookies));
-});
-
-test('Microsoft: свързан оператор отива в администрацията', async () => {
-  const { res } = await finishFlow('microsoft', msClaims);
-  assert.equal(res.headers.get('location'), '/admin.html');
-});
-
-test('Microsoft: несвързан служебен акаунт със същия имейл НЕ става оператор', async () => {
-  const { res } = await finishFlow('microsoft', (n) => ({ ...msClaims(n), sub: 'друг' }));
-  assert.equal(res.headers.get('location'), '/register.html');
-});
-
-test('вход: грешни state, nonce, aud и iss се отказват', async () => {
-  const cases = [
-    await finishFlow('google', googleClaims, { tamperState: true }),
-    await finishFlow('google', (n) => ({ ...googleClaims(n), nonce: 'other' })),
-    await finishFlow('google', (n) => ({ ...googleClaims(n), aud: 'other' })),
-    await finishFlow('google', (n) => ({ ...googleClaims(n), iss: 'https://evil.test' })),
-    await finishFlow('google', (n) => ({ ...googleClaims(n), exp: 1 })),
-    await finishFlow('microsoft', (n) => ({ ...msClaims(n), iss: 'https://login.microsoftonline.com/other/v2.0' })),
-  ];
-  for (const { res } of cases) {
-    assert.equal(res.headers.get('location'), '/?error=login');
-    assert.ok(!res.headers.getSetCookie().join('\n').includes(`${SESSION_COOKIE}=`));
-  }
-});
+// --- Достъп до Microsoft ---
 
 test('сертификат: твърдението е PS256, с верен подпис и полета по документацията на Microsoft', async () => {
   const aud = 'https://login.microsoftonline.com/t/oauth2/v2.0/token';
@@ -317,207 +244,54 @@ test('сертификат: твърдението е PS256, с верен по�
   assert.equal(valid, true);
 });
 
-test('Microsoft: при вход се праща сертификат, а не тайна', async () => {
-  let sent;
-  let nonce;
-  const { app } = setup(async (url, init) => {
-    sent = init.body;
-    return new Response(JSON.stringify({ id_token: jwt(msClaims(nonce)) }));
-  });
-  const flow = await startFlow(app, 'microsoft');
-  nonce = flow.nonce;
-  await app(new Request(`${ORIGIN}/api/auth/microsoft/callback?code=abc&state=${flow.state}`, { headers: { cookie: flow.cookie } }));
-  assert.ok(sent.get('client_assertion'));
-  assert.equal(sent.get('client_secret'), null);
-});
-
-// --- Локални акаунти ---
+// --- Вход през id.buladmin.eu (подробно в obsht-vhod.test.js) ---
 
 const cookieOf = (res) => res.headers.getSetCookie().find((c) => c.startsWith(SESSION_COOKIE)).split(';')[0];
-const GOOD_PASSWORD = 'дълга-парола-123';
 
-test('локален клиент: регистрация, вход, данни и заявка без Google', async () => {
+// Минава целия вход със зададен профил от id и връща отговора на портала.
+async function idLogin(store, appEnv, claims) {
+  let nonce;
+  const app = createApp({ env: appEnv, store, fetchImpl: async () => Response.json({ id_token: `h.${b64url(new TextEncoder().encode(JSON.stringify({
+    iss: 'https://id.test', aud: 'portal', exp: Date.now() / 1000 + 300, nonce, sub: 'P-op', email_verified: true, ...claims,
+  })))}.s` }) });
+  const start = await app(new Request(`${ORIGIN}/api/auth/buladmin/start`));
+  const url = new URL(start.headers.get('location'));
+  nonce = url.searchParams.get('nonce');
+  return app(new Request(`${ORIGIN}/api/auth/buladmin/callback?code=c&state=${url.searchParams.get('state')}`, {
+    headers: { cookie: start.headers.get('set-cookie').split(';')[0] },
+  }));
+}
+
+test('оператор: покана само от администратор, вход с имейла от поканата, спиране веднага', async () => {
   const { app, store } = setup();
-  const created = await call(app, 'POST', '/api/auth/signup', { body: { email: 'New@Example.com', password: GOOD_PASSWORD } });
-  assert.equal(created.status, 201);
-  const row = store.tables.accounts[0];
-  assert.equal(row.email, 'new@example.com');
-  assert.ok(row.passwordHash.startsWith('pbkdf2-sha256$100000$'));
-  assert.ok(!row.passwordHash.includes(GOOD_PASSWORD));
-
-  const login = await call(app, 'POST', '/api/auth/login', { body: { email: 'new@example.com', password: GOOD_PASSWORD } });
-  assert.equal(login.status, 200);
-  const cookie = cookieOf(login.res);
-  const me = await call(app, 'GET', '/api/me', { cookie });
-  assert.equal(me.data.identity.provider, 'local');
-  assert.equal(me.data.client, null);
-  assert.ok(!JSON.stringify(me.data).includes('pbkdf2'));
-  assert.equal((await call(app, 'POST', '/api/register', { cookie, body: individual })).status, 201);
-  assert.equal(store.tables.clients[0].provider, 'local');
-  assert.equal((await call(app, 'POST', '/api/requests', { cookie, body: newRequest })).status, 201);
-});
-
-test('локален клиент: слаба парола и повторен имейл се отказват', async () => {
-  const { app } = setup();
-  assert.equal((await call(app, 'POST', '/api/auth/signup', { body: { email: 'a@example.com', password: 'къса' } })).status, 422);
-  assert.equal((await call(app, 'POST', '/api/auth/signup', { body: { email: 'a@example.com', password: GOOD_PASSWORD } })).status, 201);
-  assert.equal((await call(app, 'POST', '/api/auth/signup', { body: { email: 'A@example.com', password: GOOD_PASSWORD } })).status, 409);
-});
-
-test('вход: 5 грешни опита заключват акаунта, дори за вярната парола', async () => {
-  const { app } = setup();
-  const body = { email: 'a@example.com', password: GOOD_PASSWORD };
-  await call(app, 'POST', '/api/auth/signup', { body });
-  for (let i = 0; i < 5; i++) {
-    assert.equal((await call(app, 'POST', '/api/auth/login', { body: { ...body, password: 'грешна-парола' } })).status, 401);
+  for (const as of ['plain', 'alice']) {
+    assert.equal((await call(app, 'POST', '/api/admin/operators', { as, body: { email: 'x@y.bg', fullName: 'Х' } })).status, 403);
   }
-  assert.equal((await call(app, 'POST', '/api/auth/login', { body })).status, 429);
-});
-
-test('несъществуващ и грешен акаунт дават еднакъв отговор', async () => {
-  const { app } = setup();
-  await call(app, 'POST', '/api/auth/signup', { body: { email: 'a@example.com', password: GOOD_PASSWORD } });
-  const wrong = await call(app, 'POST', '/api/auth/login', { body: { email: 'a@example.com', password: 'грешна-парола' } });
-  const missing = await call(app, 'POST', '/api/auth/login', { body: { email: 'no@example.com', password: 'грешна-парола' } });
-  assert.deepEqual(wrong.data, missing.data);
-  assert.equal(wrong.status, missing.status);
-});
-
-test('ескалация: клиентска регистрация с имейла на оператор не дава достъп', async () => {
-  const { app } = setup();
-  const res = await call(app, 'POST', '/api/auth/signup', { body: { email: 'op@bulmail.eu', password: GOOD_PASSWORD } });
-  assert.equal(res.status, 201);
-  const cookie = cookieOf(res.res);
-  assert.equal((await call(app, 'GET', '/api/admin/overview', { cookie })).status, 403);
-  assert.equal((await call(app, 'POST', '/api/auth/operator-login', { body: { email: 'op@bulmail.eu', password: GOOD_PASSWORD } })).status, 401);
-});
-
-test('оператор: покана от администратор, парола през линка, вход, еднократност', async () => {
-  const { app, store } = setup();
-  assert.equal((await call(app, 'POST', '/api/admin/operators', { as: 'plain', body: { email: 'x@y.bg', fullName: 'Х' } })).status, 403);
-  assert.equal((await call(app, 'POST', '/api/admin/operators', { as: 'alice', body: { email: 'x@y.bg', fullName: 'Х' } })).status, 403);
-
   const invited = await call(app, 'POST', '/api/admin/operators', { as: 'op', body: { email: 'New@Bulmail.eu', fullName: 'Нов', role: 'Оператор' } });
   assert.equal(invited.status, 201);
-  const token = invited.data.link.split('#t=')[1];
-  const row = store.tables.operators.find((o) => o.id === 'new@bulmail.eu');
-  assert.ok(row.resetTokenHash && !row.resetTokenHash.includes(token));
-  // Преди задаване на парола не може да се влезе.
-  assert.equal((await call(app, 'POST', '/api/auth/operator-login', { body: { email: 'new@bulmail.eu', password: GOOD_PASSWORD } })).status, 401);
-
-  const set = await call(app, 'POST', '/api/auth/set-password', { body: { token, password: GOOD_PASSWORD } });
-  assert.equal(set.status, 200);
-  assert.equal(set.data.destination, '/admin.html');
-  assert.equal((await call(app, 'POST', '/api/auth/set-password', { body: { token, password: GOOD_PASSWORD } })).status, 400);
-
-  const login = await call(app, 'POST', '/api/auth/operator-login', { body: { email: 'new@bulmail.eu', password: GOOD_PASSWORD } });
-  assert.equal(login.status, 200);
-  const cookie = cookieOf(login.res);
+  assert.deepEqual(invited.data, { emailed: false, to: 'new@bulmail.eu' });
+  const res = await idLogin(store, env, { email: 'New@bulmail.eu' });
+  assert.equal(res.headers.get('location'), '/admin.html');
+  const cookie = cookieOf(res);
   assert.equal((await call(app, 'GET', '/api/admin/overview', { cookie })).status, 200);
-
-  // Деактивирането прекратява вече отворената сесия.
   assert.equal((await call(app, 'PATCH', '/api/admin/operators/new%40bulmail.eu', { as: 'op', body: { isActive: 'Не' } })).status, 200);
   assert.equal((await call(app, 'GET', '/api/admin/overview', { cookie })).status, 401);
-  assert.equal((await call(app, 'POST', '/api/auth/operator-login', { body: { email: 'new@bulmail.eu', password: GOOD_PASSWORD } })).status, 401);
+  assert.equal((await idLogin(store, env, { email: 'new@bulmail.eu' })).headers.get('location'), '/?error=inactive');
+});
+
+test('старите начини за вход ги няма', async () => {
+  const { app } = setup();
+  for (const path of ['auth/signup', 'auth/login', 'auth/operator-login', 'auth/set-password', 'auth/forgot', 'auth/verify-email', 'account/password', 'account/link/google']) {
+    assert.equal((await call(app, 'POST', `/api/${path}`, { as: 'alice', body: {} })).status, 404, path);
+  }
+  for (const provider of ['google', 'microsoft']) {
+    assert.equal((await call(app, 'GET', `/api/auth/${provider}/start`)).status, 404, provider);
+  }
 });
 
 test('администратор не може да деактивира себе си', async () => {
   const { app } = setup();
   assert.equal((await call(app, 'PATCH', '/api/admin/operators/op%40bulmail.eu', { as: 'op', body: { isActive: 'Не' } })).status, 422);
-});
-
-test('изтекъл линк се отказва', async () => {
-  const { app, store } = setup();
-  const invited = await call(app, 'POST', '/api/admin/operators', { as: 'op', body: { email: 'n@y.bg', fullName: 'Н' } });
-  store.tables.operators.find((o) => o.id === 'n@y.bg').resetExpires = '2020-01-01T00:00:00Z';
-  const token = invited.data.link.split('#t=')[1];
-  assert.equal((await call(app, 'POST', '/api/auth/set-password', { body: { token, password: GOOD_PASSWORD } })).status, 400);
-});
-
-test('смяна на парола: изисква текущата и прекратява старите сесии', async () => {
-  const { app } = setup();
-  const res = await call(app, 'POST', '/api/auth/signup', { body: { email: 'a@example.com', password: GOOD_PASSWORD } });
-  const old = cookieOf(res.res);
-  assert.equal((await call(app, 'POST', '/api/account/password', { cookie: old, body: { current: 'грешна', password: 'нова-дълга-парола' } })).status, 422);
-  const changed = await call(app, 'POST', '/api/account/password', { cookie: old, body: { current: GOOD_PASSWORD, password: 'нова-дълга-парола' } });
-  assert.equal(changed.status, 200);
-  assert.equal((await call(app, 'GET', '/api/me', { cookie: old })).data.authenticated, false);
-  assert.equal((await call(app, 'GET', '/api/me', { cookie: cookieOf(changed.res) })).data.authenticated, true);
-});
-
-test('нулиране от оператор: работи за локален клиент, но не и за Google клиент', async () => {
-  const { app, store } = setup();
-  const res = await call(app, 'POST', '/api/auth/signup', { body: { email: 'a@example.com', password: GOOD_PASSWORD } });
-  const cookie = cookieOf(res.res);
-  await call(app, 'POST', '/api/register', { cookie, body: individual });
-  await registered(app, 'bob');
-  const [local, google] = store.tables.clients;
-  assert.equal((await call(app, 'POST', `/api/admin/clients/${local.id}/reset`, { as: 'alice' })).status, 403);
-  const link = await call(app, 'POST', `/api/admin/clients/${local.id}/reset`, { as: 'plain' });
-  assert.equal(link.status, 200);
-  assert.equal((await call(app, 'POST', `/api/admin/clients/${google.id}/reset`, { as: 'plain' })).status, 422);
-  const set = await call(app, 'POST', '/api/auth/set-password', { body: { token: link.data.link.split('#t=')[1], password: 'съвсем-нова-парола' } });
-  assert.equal(set.data.destination, '/account.html');
-  assert.equal((await call(app, 'GET', '/api/me', { cookie })).data.authenticated, false);
-});
-
-test('свързване: локален акаунт се свързва с Google', async () => {
-  let nonce;
-  const { app, store } = setup(async () => new Response(JSON.stringify({ id_token: jwt(googleClaims(nonce)) })));
-  const res = await call(app, 'POST', '/api/auth/signup', { body: { email: 'a@example.com', password: GOOD_PASSWORD } });
-  const cookie = cookieOf(res.res);
-  const started = await call(app, 'POST', '/api/account/link/google', { cookie });
-  assert.equal(started.status, 200);
-  const url = new URL(started.data.url);
-  nonce = url.searchParams.get('nonce');
-  const back = await app(new Request(`${ORIGIN}/api/auth/google/callback?code=c&state=${url.searchParams.get('state')}`, {
-    headers: { cookie: `${cookie}; ${started.res.headers.get('set-cookie').split(';')[0]}` },
-  }));
-  assert.equal(back.headers.get('location'), '/account.html?linked=ok#/profile');
-  assert.equal(store.tables.accounts[0].googleId, 'google:g1');
-  assert.equal((await call(app, 'POST', '/api/account/unlink/google', { cookie })).status, 200);
-  assert.equal(store.tables.accounts[0].googleId, '');
-});
-
-test('свързване: вече използван Google акаунт се отказва', async () => {
-  let nonce;
-  const { app, store } = setup(async () => new Response(JSON.stringify({ id_token: jwt(googleClaims(nonce)) })));
-  store.tables.clients.push({ id: 'C-x', identity: 'google:g1' });
-  const res = await call(app, 'POST', '/api/auth/signup', { body: { email: 'a@example.com', password: GOOD_PASSWORD } });
-  const cookie = cookieOf(res.res);
-  const started = await call(app, 'POST', '/api/account/link/google', { cookie });
-  const url = new URL(started.data.url);
-  nonce = url.searchParams.get('nonce');
-  const back = await app(new Request(`${ORIGIN}/api/auth/google/callback?code=c&state=${url.searchParams.get('state')}`, {
-    headers: { cookie: `${cookie}; ${started.res.headers.get('set-cookie').split(';')[0]}` },
-  }));
-  assert.equal(back.headers.get('location'), '/account.html?linked=used#/profile');
-  assert.equal(store.tables.accounts[0].googleId, undefined);
-});
-
-test('свързване: започва се само с POST от собствения сайт и с локален акаунт', async () => {
-  const { app } = setup();
-  const res = await call(app, 'POST', '/api/auth/signup', { body: { email: 'a@example.com', password: GOOD_PASSWORD } });
-  const cookie = cookieOf(res.res);
-  assert.equal((await call(app, 'POST', '/api/account/link/google', { cookie, origin: 'https://evil.test' })).status, 403);
-  assert.equal((await call(app, 'POST', '/api/account/link/google', { as: 'alice' })).status, 403);
-  assert.equal((await call(app, 'GET', '/api/account/link/google', { cookie })).status, 404);
-});
-
-test('свързан локален клиент влиза с Google в собствения си акаунт', async () => {
-  const { store, app } = setup();
-  await call(app, 'POST', '/api/auth/signup', { body: { email: 'a@example.com', password: GOOD_PASSWORD } });
-  store.tables.accounts[0].googleId = 'google:g1';
-  let nonce;
-  const linked = createApp({ env, store, fetchImpl: async () => new Response(JSON.stringify({ id_token: jwt(googleClaims(nonce)) })) });
-  const flow = await startFlow(linked, 'google');
-  nonce = flow.nonce;
-  const back = await linked(new Request(`${ORIGIN}/api/auth/google/callback?code=c&state=${flow.state}`, { headers: { cookie: flow.cookie } }));
-  const cookie = back.headers.getSetCookie().find((c) => c.startsWith(SESSION_COOKIE)).split(';')[0];
-  const me = await call(linked, 'GET', '/api/me', { cookie });
-  assert.equal(me.data.identity.provider, 'local');
-  assert.equal(me.data.identity.email, 'a@example.com');
-  assert.equal(me.data.security.google, true);
 });
 
 // --- ЕГН и редакция от оператор ---
@@ -799,63 +573,16 @@ function mailSetup() {
   const mailEnv = { ...env, MAIL_ENABLED: 'true', MAIL_ACCOUNTS: 'accounts@portal.test', MAIL_NOREPLY: 'no-reply@portal.test', MAIL_DPO: 'dpo@portal.test' };
   return { store, app: createApp({ env: mailEnv, store }) };
 }
-const linkIn = (mail) => mail.text.match(/https:\S+#t=\S+/)[0];
-
-test('потвърждение на имейл: изисква се за заявка, изпраща се от accounts@', async () => {
-  const { app, store } = mailSetup();
-  const res = await call(app, 'POST', '/api/auth/signup', { body: { email: 'a@example.com', password: GOOD_PASSWORD } });
-  const cookie = cookieOf(res.res);
-  const [mail] = store.sentMail;
-  assert.equal(mail.from, 'accounts@portal.test');
-  assert.equal(mail.to, 'a@example.com');
-  assert.equal((await call(app, 'GET', '/api/me', { cookie })).data.needsEmailVerification, true);
-  // Без потвърден имейл регистрацията не може да се завърши.
-  assert.equal((await call(app, 'POST', '/api/register', { cookie, body: individual })).status, 403);
-  assert.equal(store.tables.clients.length, 0);
-  assert.equal((await call(app, 'POST', '/api/requests', { cookie, body: newRequest })).status, 403);
-  assert.equal((await call(app, 'POST', '/api/auth/resend-verification', { cookie })).status, 429);
-
-  const token = linkIn(mail).split('#t=')[1];
-  assert.ok(!store.tables.accounts[0].verifyTokenHash.includes(token));
-  assert.equal((await call(app, 'POST', '/api/auth/verify-email', { body: { token: 'v.wrong' } })).status, 400);
-  assert.equal((await call(app, 'POST', '/api/auth/verify-email', { body: { token } })).status, 200);
-  assert.equal((await call(app, 'POST', '/api/auth/verify-email', { body: { token } })).status, 400);
-  assert.equal((await call(app, 'GET', '/api/me', { cookie })).data.needsEmailVerification, false);
-  assert.equal((await call(app, 'POST', '/api/register', { cookie, body: individual })).status, 201);
-  assert.equal((await call(app, 'POST', '/api/requests', { cookie, body: newRequest })).status, 201);
-  const confirm = store.sentMail.at(-1);
-  assert.equal(confirm.from, 'no-reply@portal.test');
-  assert.equal(confirm.to, 'alice@example.com');
-});
-
-test('забравена парола: еднакъв отговор, ограничение, линкът работи', async () => {
-  const { app, store } = mailSetup();
-  await call(app, 'POST', '/api/auth/signup', { body: { email: 'a@example.com', password: GOOD_PASSWORD } });
-  store.sentMail.length = 0;
-  const known = await call(app, 'POST', '/api/auth/forgot', { body: { email: 'A@example.com' } });
-  const unknown = await call(app, 'POST', '/api/auth/forgot', { body: { email: 'no@example.com' } });
-  assert.deepEqual(known.data, unknown.data);
-  assert.equal(known.status, unknown.status);
-  assert.equal(store.sentMail.length, 1);
-  await call(app, 'POST', '/api/auth/forgot', { body: { email: 'a@example.com' } });
-  assert.equal(store.sentMail.length, 1); // в рамките на 5 минути не се праща втори
-  const token = linkIn(store.sentMail[0]).split('#t=')[1];
-  assert.equal((await call(app, 'POST', '/api/auth/set-password', { body: { token, password: 'съвсем-нова-парола' } })).status, 200);
-  assert.ok(store.tables.accounts[0].emailVerifiedAt);
-  assert.equal((await call(app, 'POST', '/api/auth/login', { body: { email: 'a@example.com', password: 'съвсем-нова-парола' } })).status, 200);
-});
-
-test('покана: при успешен имейл линкът не се връща, при неуспех се връща', async () => {
+test('покана: стига до поканения, а при неуспех операторът пак е добавен', async () => {
   const { app, store } = mailSetup();
   const ok = await call(app, 'POST', '/api/admin/operators', { as: 'op', body: { email: 'n@y.bg', fullName: 'Н' } });
-  assert.equal(ok.data.emailed, true);
-  assert.equal(ok.data.link, undefined);
+  assert.deepEqual(ok.data, { emailed: true, to: 'n@y.bg' });
   assert.equal(store.sentMail[0].from, 'accounts@portal.test');
+  assert.equal(store.sentMail[0].to, 'n@y.bg');
   store.sendMail = async () => { throw new Error('Graph POST failed: 403'); };
   const failed = await call(app, 'POST', '/api/admin/operators', { as: 'op', body: { email: 'm@y.bg', fullName: 'М' } });
   assert.equal(failed.status, 201);
   assert.equal(failed.data.emailed, false);
-  assert.ok(failed.data.link.includes('#t=o.'));
 });
 
 test('известия: статус и съобщение до клиента, но не и вътрешна бележка', async () => {
@@ -918,23 +645,22 @@ test('имейли: HTML с визия, статус и екранирани с�
 
 // --- Код по имейл за операторите ---
 
+const mfaEnv = { ...env, MAIL_ENABLED: 'true', MAIL_ACCOUNTS: 'accounts@portal.test', MAIL_NOREPLY: 'no-reply@portal.test' };
 async function mfaSetup() {
   const { app, store } = mailSetup();
   await call(app, 'POST', '/api/admin/operators', { as: 'op', body: { email: 'nov@bulmail.eu', fullName: 'Нов' } });
-  const token = linkIn(store.sentMail.at(-1)).split('#t=')[1];
-  await call(app, 'POST', '/api/auth/set-password', { body: { token, password: GOOD_PASSWORD } });
   store.sentMail.length = 0;
-  return { app, store };
+  return { app, store, login: (claims) => idLogin(store, mfaEnv, { email: 'nov@bulmail.eu', ...claims }) };
 }
 const mfaCookieOf = (res) => res.headers.getSetCookie().find((c) => c.startsWith('__Host-ba_mfa=')).split(';')[0];
 const codeIn = (mail) => mail.text.match(/Код: (\d{6})/)[1];
 
-test('2FA: паролата не стига, кодът по имейл дава вход', async () => {
-  const { app, store } = await mfaSetup();
-  const login = await call(app, 'POST', '/api/auth/operator-login', { body: { email: 'nov@bulmail.eu', password: GOOD_PASSWORD } });
-  assert.equal(login.data.mfaRequired, true);
-  assert.ok(!login.res.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`)));
-  const mfa = mfaCookieOf(login.res);
+test('2FA: общият вход не стига, кодът по имейл дава вход', async () => {
+  const { app, store, login: enter } = await mfaSetup();
+  const login = await enter();
+  assert.equal(login.headers.get('location'), '/operator.html#mfa');
+  assert.ok(!login.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`)));
+  const mfa = mfaCookieOf(login);
   const [mail] = store.sentMail;
   assert.equal(mail.from, 'accounts@portal.test');
   assert.equal(mail.to, 'nov@bulmail.eu');
@@ -952,9 +678,9 @@ test('2FA: паролата не стига, кодът по имейл дава
 });
 
 test('2FA: 5 грешни кода обезсилват кода', async () => {
-  const { app, store } = await mfaSetup();
-  const login = await call(app, 'POST', '/api/auth/operator-login', { body: { email: 'nov@bulmail.eu', password: GOOD_PASSWORD } });
-  const mfa = mfaCookieOf(login.res);
+  const { app, store, login: enter } = await mfaSetup();
+  const login = await enter();
+  const mfa = mfaCookieOf(login);
   const code = codeIn(store.sentMail[0]);
   const wrong = code === '123456' ? '654321' : '123456';
   for (let i = 0; i < 5; i++) await call(app, 'POST', '/api/auth/operator-mfa', { cookie: mfa, body: { code: wrong } });
@@ -963,30 +689,22 @@ test('2FA: 5 грешни кода обезсилват кода', async () => {
 });
 
 test('2FA: нов код не по-често от минута; изключва се само от друг администратор', async () => {
-  const { app, store } = await mfaSetup();
-  const login = await call(app, 'POST', '/api/auth/operator-login', { body: { email: 'nov@bulmail.eu', password: GOOD_PASSWORD } });
-  const mfa = mfaCookieOf(login.res);
+  const { app, store, login: enter } = await mfaSetup();
+  const login = await enter();
+  const mfa = mfaCookieOf(login);
   assert.equal((await call(app, 'POST', '/api/auth/operator-mfa/resend', { cookie: mfa })).status, 429);
   assert.equal((await call(app, 'PATCH', '/api/admin/operators/op%40bulmail.eu', { as: 'op', body: { mfaEnabled: 'Не' } })).status, 422);
   assert.equal((await call(app, 'PATCH', '/api/admin/operators/nov%40bulmail.eu', { as: 'op', body: { mfaEnabled: 'Не' } })).status, 200);
-  const direct = await call(app, 'POST', '/api/auth/operator-login', { body: { email: 'nov@bulmail.eu', password: GOOD_PASSWORD } });
-  assert.equal(direct.data.ok, true);
-  void store;
+  assert.equal((await enter()).headers.get('location'), '/admin.html');
+  assert.equal(store.sentMail.length, 1);
 });
 
-test('2FA: важи и при вход със свързан Microsoft акаунт', async () => {
-  const { store } = mailSetup();
-  store.tables.operators[0].microsoftId = `microsoft:${TENANT}:m1`;
-  let nonce;
-  const mailEnv = { ...env, MAIL_ENABLED: 'true', MAIL_ACCOUNTS: 'accounts@portal.test', MAIL_NOREPLY: 'no-reply@portal.test' };
-  const app = createApp({ env: mailEnv, store, fetchImpl: async () => new Response(JSON.stringify({ id_token: jwt(msClaims(nonce)) })) });
-  const flow = await startFlow(app, 'microsoft');
-  nonce = flow.nonce;
-  const res = await app(new Request(`${ORIGIN}/api/auth/microsoft/callback?code=c&state=${flow.state}`, { headers: { cookie: flow.cookie } }));
-  assert.equal(res.headers.get('location'), '/operator.html#mfa');
-  assert.ok(!res.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`)));
-  assert.ok(res.headers.getSetCookie().some((c) => c.startsWith('__Host-ba_mfa=')));
-  assert.equal(store.sentMail.length, 1);
+test('2FA: код от телефона в общия вход стига, без код по имейл', async () => {
+  const { store, login: enter } = await mfaSetup();
+  const res = await enter({ amr: ['pwd', 'otp', 'mfa'] });
+  assert.equal(res.headers.get('location'), '/admin.html');
+  assert.ok(cookieOf(res));
+  assert.equal(store.sentMail.length, 0);
 });
 
 // --- Отдели ---
@@ -1181,15 +899,15 @@ test('ограничение на опитите: отказ при изчерп
   const store = new MemoryStore();
   const limiter = { limit: async ({ key }) => { keys.push(key); return { success: keys.length <= 2 }; } };
   const app = createApp({ env: { ...env, LOGIN_LIMITER: limiter }, store });
-  const login = (ip) => app(new Request(`${ORIGIN}/api/auth/login`, {
+  const tryCode = (ip) => app(new Request(`${ORIGIN}/api/auth/operator-mfa`, {
     method: 'POST',
     headers: { origin: ORIGIN, 'content-type': 'application/json', 'cf-connecting-ip': ip },
-    body: JSON.stringify({ email: 'a@example.com', password: 'грешна-парола' }),
+    body: JSON.stringify({ code: '123456' }),
   }));
-  assert.equal((await login('1.2.3.4')).status, 401);
-  assert.equal((await login('1.2.3.4')).status, 401);
-  assert.equal((await login('1.2.3.4')).status, 429);
-  assert.deepEqual([...new Set(keys)], ['login:1.2.3.4']);
+  assert.equal((await tryCode('1.2.3.4')).status, 401);
+  assert.equal((await tryCode('1.2.3.4')).status, 401);
+  assert.equal((await tryCode('1.2.3.4')).status, 429);
+  assert.deepEqual([...new Set(keys)], ['mfa:1.2.3.4']);
 });
 
 test('API отговорите не се индексират', async () => {
@@ -1198,15 +916,11 @@ test('API отговорите не се индексират', async () => {
   assert.equal(res.res.headers.get('x-robots-tag'), 'noindex, nofollow');
 });
 
-test('имейлите са изключени: няма изпращане и няма изискване за потвърждение', async () => {
+test('имейлите са изключени: нищо не се изпраща, а работата продължава', async () => {
   const { app, store } = setup();
-  const res = await call(app, 'POST', '/api/auth/signup', { body: { email: 'a@example.com', password: GOOD_PASSWORD } });
-  const cookie = cookieOf(res.res);
+  await registered(app);
+  assert.equal((await call(app, 'POST', '/api/requests', { as: 'alice', body: newRequest })).status, 201);
   assert.equal(store.sentMail.length, 0);
-  await call(app, 'POST', '/api/register', { cookie, body: individual });
-  assert.equal((await call(app, 'POST', '/api/requests', { cookie, body: newRequest })).status, 201);
-  const invite = await call(app, 'POST', '/api/admin/operators', { as: 'op', body: { email: 'n@y.bg', fullName: 'Н' } });
-  assert.ok(invite.data.link);
 });
 
 test('Graph: имейлът се праща от посочената кутия', async () => {

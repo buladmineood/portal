@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp, SESSION_COOKIE } from '../src/app.js';
-import { b64url, sha256, signToken } from '../src/crypto.js';
+import { signToken } from '../src/crypto.js';
 import { MemoryStore } from '../src/store.js';
 
 const PORT = 8788;
@@ -16,7 +16,6 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const env = {
   PORTAL_ORIGIN: ORIGIN,
   SESSION_SECRET: 'dev-only',
-  PASSWORD_PEPPER: 'dev-only',
   MAIL_ENABLED: process.env.DEV_MAIL ? 'true' : 'false',
   // Общият вход, когато е пуснат локално (хранилище buladmineood/id).
   BULADMIN_ID_ORIGIN: process.env.BULADMIN_ID_ORIGIN,
@@ -25,11 +24,10 @@ const env = {
   MAIL_NOREPLY: 'no-reply@portal.buladmin.eu',
   MAIL_DPO: 'dpo@buladmin.eu',
 };
-const DEV_SETUP_TOKEN = 'o.dev-setup';
 
 const at = (daysAgo) => new Date(Date.now() - daysAgo * 864e5).toISOString().replace(/\.\d+Z$/, 'Z');
 const seedClient = {
-  id: 'C-demo-1', createdAt: at(9), updatedAt: at(9), identity: 'google:client', provider: 'google',
+  id: 'C-demo-1', createdAt: at(9), updatedAt: at(9), identity: 'buladmin:client', provider: 'buladmin',
   loginEmail: 'maria@example.com', personType: 'Физическо лице', firstName: 'Мария', middleName: '', lastName: 'Петрова', egn: '7501020018',
   companyName: '', eik: '', vatNumber: '', representative: '', phone: '+359 888 123 456', contactEmail: 'maria@example.com',
   region: 'София (столица)', municipality: 'Столична', city: 'София', postalCode: '1000', address: 'ул. Примерна 1', consentAt: at(9), consentVersion: '2026-11-07',
@@ -48,11 +46,6 @@ const store = new MemoryStore({
   operators: [
     { id: 'operator@buladmin.eu', fullName: 'Демо Оператор', isActive: 'Да', role: 'Администратор', sessionVersion: '0', department: 'D-DEMO1', jobTitle: 'Управител' },
     { id: 'kolega@buladmin.eu', fullName: 'Демо Колега', isActive: 'Да', role: 'Оператор', sessionVersion: '0', department: 'D-DEMO2', jobTitle: 'Експерт' },
-    // Вход с парола: отворете /set-password.html#t=o.dev-setup
-    {
-      id: 'nov@buladmin.eu', fullName: 'Нов Оператор', isActive: 'Да', role: 'Оператор', sessionVersion: '0',
-      resetTokenHash: b64url(await sha256(DEV_SETUP_TOKEN)), resetExpires: new Date(Date.now() + 864e5).toISOString(),
-    },
   ],
   departments: [
     { id: 'D-DEMO1', createdAt: at(30), name: 'Имоти и наследства', categories: '["Имоти","Наследства"]', isActive: 'Да' },
@@ -76,8 +69,8 @@ const store = new MemoryStore({
 const app = createApp({ env, store });
 
 const devUsers = {
-  client: { sub: 'google:client', provider: 'google', email: 'maria@example.com', name: 'Мария Петрова' },
-  fresh: { sub: `google:new-${Date.now()}`, provider: 'google', email: 'nov@example.com', name: 'Нов Потребител', firstName: 'Нов', lastName: 'Потребител' },
+  client: { sub: 'buladmin:client', provider: 'buladmin', email: 'maria@example.com', name: 'Мария Петрова' },
+  fresh: { sub: `buladmin:new-${Date.now()}`, provider: 'buladmin', email: 'nov@example.com', name: 'Нов Потребител' },
   operator: { sub: 'operator:operator@buladmin.eu', provider: 'operator', principalId: 'operator@buladmin.eu', ver: '0', email: 'operator@buladmin.eu', name: 'Демо Оператор' },
 };
 const destinations = { client: '/account.html', fresh: '/register.html', operator: '/admin.html' };
@@ -88,8 +81,8 @@ const MIME = {
 
 createServer(async (req_, res) => {
   const url = new URL(req_.url, ORIGIN);
-  if (url.pathname.startsWith('/api/auth/') && url.pathname.endsWith('/start') && !url.pathname.includes('/buladmin/')) {
-    // Бутоните за Google и Microsoft на началната страница влизат като нов клиент.
+  if (url.pathname === '/api/auth/buladmin/start' && !env.BULADMIN_ID_ORIGIN) {
+    // Без локално пуснат id входът води към регистрация като нов клиент.
     url.pathname = '/dev/login';
     url.searchParams.set('as', 'fresh');
   }
@@ -100,7 +93,7 @@ createServer(async (req_, res) => {
   if (url.pathname === '/dev/login') {
     const as = url.searchParams.get('as');
     // Всеки вход като "fresh" е различен човек, за да се вижда регистрацията всеки път.
-    const user = as === 'fresh' ? { ...devUsers.fresh, sub: `google:new-${crypto.randomUUID()}` } : devUsers[as];
+    const user = as === 'fresh' ? { ...devUsers.fresh, sub: `buladmin:new-${crypto.randomUUID()}` } : devUsers[as];
     const token = await signToken(user, env.SESSION_SECRET, 3600);
     res.writeHead(302, { location: destinations[as], 'set-cookie': `${SESSION_COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax` });
     return res.end();
