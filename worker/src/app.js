@@ -6,7 +6,10 @@ import {
 } from './crypto.js';
 import { renderEmail } from './email.js';
 import { HttpError } from './errors.js';
+import { createCompanies } from './companies.js';
 import { createExtras } from './extras.js';
+import { createServices, validateFields } from './services.js';
+import { createVault } from './vault.js';
 import {
   ALLOWED_LABEL, cleanFileName, contentDisposition, detectFileType, MAX_FILE_BYTES, MAX_FILES_PER_DOCUMENT,
 } from './files.js';
@@ -132,7 +135,7 @@ function publicEvent(e) {
 const byNewest = (field) => (a, b) => String(b[field]).localeCompare(String(a[field]));
 const byOldest = (field) => (a, b) => String(a[field]).localeCompare(String(b[field]));
 
-export function createApp({ env, store, fetchImpl = (...args) => fetch(...args), now = () => new Date() }) {
+export function createApp({ env, store, fetchImpl = (...args) => fetch(...args), now = () => new Date(), lookup }) {
   const nowIso = () => now().toISOString().replace(/\.\d+Z$/, 'Z');
   const mailEnabled = env.MAIL_ENABLED === 'true';
 
@@ -1240,7 +1243,10 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     const session = await requireSession(request);
     const [file] = await store.find('files', 'id', fileId);
     if (!file || !file.driveItemId) throw new HttpError(404, 'Файлът не е намерен.');
-    if (asOperator) await logOpened(requireOperator(session), file.requestId, `Изтеглен файл „${file.fileName}“`);
+    if (vault.isVault(file)) {
+      // Личните документи вижда само собственикът, не и служителите.
+      if (asOperator || !(await vault.canDownload(session, file))) throw new HttpError(404, 'Файлът не е намерен.');
+    } else if (asOperator) await logOpened(requireOperator(session), file.requestId, `Изтеглен файл „${file.fileName}“`);
     else {
       await ownRequest(session, file.requestId);
       if (!visibleToClient(file)) throw new HttpError(404, 'Файлът не е намерен.');
@@ -1267,9 +1273,28 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     let details = clean(body.details, 4000, { multiline: true });
 
     const errors = {};
-    const category = CATALOG.find((c) => c.name === serviceCategory);
+    const { catalog, info: serviceInfo } = await services.catalog();
+    const category = catalog.find((c) => c.name === serviceCategory);
     if (!category) errors.serviceCategory = 'Изберете категория.';
     else if (!category.services.includes(service)) errors.service = 'Изберете услуга.';
+    // Услуга от конструктора: кой може да я заявява и допълнителните полета.
+    const custom = category?.services.includes(service) ? serviceInfo[service] : null;
+    if (custom && !custom.personTypes.includes(client.personType)) {
+      throw new HttpError(422, `Тази услуга е само за ${custom.personTypes.join(' и ').toLowerCase()}.`);
+    }
+    let customLines = [];
+    if (custom?.fields.length) {
+      const checked = validateFields(custom.fields, body.fields);
+      Object.assign(errors, checked.errors);
+      customLines = checked.lines;
+    }
+    // Заявка от името на фирма от „Моите фирми“.
+    let companyId = '';
+    if (body.companyId) {
+      const company = await companies.canRequestFor(client, String(body.companyId));
+      if (!company) errors.companyId = 'Нямате право да заявявате за тази фирма.';
+      else companyId = company.id;
+    }
     if (category?.companyOnly && !client.companyName) {
       throw new HttpError(422, 'Тази услуга е само за юридически лица.');
     }
@@ -1285,13 +1310,15 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       formData = JSON.stringify(data);
       if (formData.length > MAX_FORM_CHARS) errors.form = 'Данните са твърде много за една заявка. Разделете ги или ни пишете.';
       details = formSummary(FORMS[formKey], data, details);
+    } else if (customLines.length) {
+      details = [...customLines, ...(details ? ['', `Бележка от клиента: ${details}`] : [])].join('\n').slice(0, 6000);
     } else if (details.length < 10) {
       errors.details = 'Опишете накратко какво трябва да се свърши.';
     }
     // Някои услуги изискват ЕГН/ЛНЧ; ако липсва в профила, клиентът го въвежда със заявката.
     const identityField = client.companyName ? 'representativeEgn' : 'egn';
     const identityNumber = clean(body.identityNumber, 10);
-    const needsIdentity = !!category?.requiresIdentity && !client[identityField];
+    const needsIdentity = !!(custom ? custom.requiresIdentity : category?.requiresIdentity) && !client[identityField];
     if (needsIdentity && !isValidEgnOrLnch(identityNumber)) {
       errors.identityNumber = 'Тази услуга изисква валидно ЕГН или ЛНЧ от 10 цифри.';
     }
@@ -1322,6 +1349,7 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       requestStatus: 'Нова',
       assignedTo: '',
       department: await departmentForCategory(serviceCategory),
+      ...(companyId ? { companyId } : {}),
     };
     await store.create('requests', record);
     await addEvent({
@@ -1552,6 +1580,16 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     env, store, now, nowIso, json, readBody, requireSession, requireClient, requireOperator, requireAdmin,
     ownRequest, addEvent, notifyClient, sendMail, requestUrl, requestDetails, failIfErrors,
   });
+  const vault = createVault({
+    env, store, now, nowIso, json, readBody, readUpload, requireSession, requireClient, ownRequest, notifyClient,
+  });
+  const companies = createCompanies({
+    env, store, now, nowIso, json, readBody, requireSession, requireClient, sendMail, displayName,
+    lookup: lookup || ((eik) => lookupEik(eik, { fetchImpl, now, fresh: true })),
+  });
+  const services = createServices({
+    store, now, nowIso, json, readBody, requireSession, requireOperator, requireAdmin, failIfErrors, baseCatalog: CATALOG,
+  });
 
   // --- Маршрутизиране ---
 
@@ -1559,12 +1597,13 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     const { pathname: path } = url;
     const method = request.method;
     let m;
-    const extra = extras.route(request, path);
+    const extra = extras.route(request, path) || vault.route(request, path) || companies.route(request, path) || services.route(request, path);
     if (extra) return extra;
 
     if (method === 'GET' && path === '/api/meta') {
+      const { catalog, info } = await services.catalog();
       return json({
-        catalog: CATALOG, forms: FORMS, serviceForms: SERVICE_FORMS, statuses: STATUSES, mailEnabled, privacyRights: PRIVACY_RIGHTS, privacyStatuses: PRIVACY_STATUSES, dpoEmail: env.MAIL_DPO,
+        catalog, serviceInfo: info, forms: FORMS, serviceForms: SERVICE_FORMS, statuses: STATUSES, mailEnabled, privacyRights: PRIVACY_RIGHTS, privacyStatuses: PRIVACY_STATUSES, dpoEmail: env.MAIL_DPO,
       });
     }
     if (method === 'GET' && path === '/api/profile/changes') return listOwnChanges(request);
@@ -1644,6 +1683,6 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     }
   }
   // Всеки ден по график: напомняния към клиенти и служители.
-  handle.daily = () => extras.daily();
+  handle.daily = async () => ({ ...(await extras.daily()), ...(await vault.daily()), ...(await companies.daily()) });
   return handle;
 }

@@ -1,4 +1,4 @@
-﻿# Добавя липсващите колони и стойности за избор от src/schema.json в съществуващите таблици на портала.
+﻿# Създава липсващите таблици и добавя липсващите колони и стойности за избор от src/schema.json.
 # Нищо не изтрива и не променя записи. Влиза се с акаунт, който управлява сайта.
 #   powershell -ExecutionPolicy Bypass -File scripts\add-columns.ps1
 param([string]$Dnevnik)
@@ -22,7 +22,16 @@ try {
   $spisatsi = (Invoke-Graf GET "sites/$($sayt.id)/lists?`$select=id,displayName&`$top=200").value
   foreach ($t in $shema.PSObject.Properties) {
     $l = $spisatsi | Where-Object { $_.displayName -eq $t.Value.title }
-    if (-not $l) { Write-Host "Липсва таблица: $($t.Value.title)"; continue }
+    if (-not $l) {
+      # Нова таблица: създава се празна, а колоните се добавят по-долу една по една.
+      $l = Invoke-Graf POST "sites/$($sayt.id)/lists" @{ displayName = $t.Value.title; list = @{ template = 'genericList' } }
+      Write-Host "Нова таблица: $($t.Value.title)"
+    }
+    # Колоната Title пази уникалния номер: индексира се, за да може да се търси по нея.
+    $titla = (Invoke-Graf GET "sites/$($sayt.id)/lists/$($l.id)/columns?`$top=200").value | Where-Object { $_.name -eq 'Title' }
+    if ($titla -and (-not $titla.indexed -or $titla.displayName -ne $t.Value.titleLabel)) {
+      $null = Invoke-Graf PATCH "sites/$($sayt.id)/lists/$($l.id)/columns/$($titla.id)" @{ indexed = $true; displayName = $t.Value.titleLabel }
+    }
     $pat = "sites/$($sayt.id)/lists/$($l.id)/columns"
     $ima = (Invoke-Graf GET "$pat`?`$top=200").value
     foreach ($k in $t.Value.columns) {

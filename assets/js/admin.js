@@ -3,10 +3,10 @@ import {
   field, identityFields,
   loginLabel, markClean, markDirty, mount, mountShell, pageHead, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill,
   timeAgo, toast, uploadFile,
-} from './core.js?v=5b6b45222f';
+} from './core.js?v=789b87c9f1';
 import {
-  dashboardExtras, replyPicker, requestPanels, viewReplies, viewTemplates,
-} from './admin-extras.js?v=5b6b45222f';
+  dashboardExtras, replyPicker, requestPanels, viewReplies, viewServices, viewTemplates,
+} from './admin-extras.js?v=789b87c9f1';
 
 let shell;
 let main;
@@ -1383,6 +1383,7 @@ async function route() {
     else if (path === '/settings' && data.team) viewSettings();
     else if (path === '/templates') await viewTemplates(page, { isAdmin: isAdmin() });
     else if (path === '/replies') await viewReplies(page, { isAdmin: isAdmin() });
+    else if (path === '/services') await viewServices(page, { isAdmin: isAdmin() });
     else if (path === '/me') viewMe();
     else viewDashboard();
   } catch (err) {
@@ -1431,7 +1432,7 @@ async function liveTick() {
   if (arrivals.length) toast(arrivals.length === 1 ? `Нова заявка: ${arrivals[0].service}` : `Нови заявки: ${arrivals.length}`);
 
   const changed = url ? detailChanged : overviewChanged;
-  if (!changed || ['/me', '/registers', '/templates', '/replies'].includes(path)) return; // не изтрива въведеното и резултатите от справката
+  if (!changed || ['/me', '/registers', '/templates', '/replies', '/services'].includes(path)) return; // не изтрива въведеното и резултатите от справката
   if (canRefreshNow()) await rerender();
   else showUpdateBar(rerender);
 }
@@ -1458,6 +1459,7 @@ async function init() {
       { key: 'clients', href: '#/clients', label: 'Клиенти', icon: 'users', match: /^\/(clients|c\/.*)$/ },
       { key: 'registers', href: '#/registers', label: 'Регистри', icon: 'search', match: /^\/registers$/ },
       { key: 'changes', href: '#/changes', label: 'Промени', icon: 'check', match: /^\/changes$/ },
+      { key: 'services', href: '#/services', label: 'Услуги', icon: 'briefcase', match: /^\/services$/ },
       { key: 'templates', href: '#/templates', label: 'Бланки', icon: 'doc', match: /^\/templates$/ },
       { key: 'replies', href: '#/replies', label: 'Готови отговори', icon: 'send', match: /^\/replies$/ },
       ...(isAdmin() ? [
