@@ -3,11 +3,11 @@ import {
   fillField, icon, identityFields, isShown, registerLookup, thread, TRACK, uploadFile,
   loginLabel, markClean, mount, mountShell, pageHead, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill, timeAgo,
   toast, tracker,
-} from './core.js?v=315cb5f69b';
+} from './core.js?v=818fa4d151';
 import {
   pickFromVault, viewCompanies, viewCompany, viewDocuments, viewInvite,
-} from './moi.js?v=315cb5f69b';
-import { clientCards, eur } from './request-extras.js?v=315cb5f69b';
+} from './moi.js?v=818fa4d151';
+import { clientCards, eur } from './request-extras.js?v=818fa4d151';
 
 let main;
 let shell;
@@ -439,6 +439,36 @@ function variantsTable(item) {
     }))));
 }
 
+// Много администрации (например всички общини): списъкът се зарежда при нужда.
+const TIER_LABEL = { normal: '', fast: ', бърза', express: ', експресна' };
+const TIER_NAME = { normal: 'Обикновена', fast: 'Бърза', express: 'Експресна' };
+const officeCache = new Map();
+function loadOffices(service) {
+  if (!officeCache.has(service)) officeCache.set(service, api(`/catalog/offices?service=${encodeURIComponent(service)}`).then((r) => r.offices).catch((err) => { officeCache.delete(service); throw err; }));
+  return officeCache.get(service);
+}
+const tierText = (t) => [t.stateFeeCents === 0 ? 'без държавна такса' : t.stateFeeCents === null ? 'такса според случая' : `държавна такса ${eur(t.stateFeeCents)}`, t.days !== null && t.days !== undefined && daysText(t.days)].filter(Boolean).join(' · ');
+
+// На страницата на услугата: изберете администрацията, за да видите таксата и срока ѝ.
+function officeLookup(item, name) {
+  if (!item.info?.officeCount) return null;
+  const out = h('div', { class: 'stack-tight', 'aria-live': 'polite' });
+  const select = h('select', { id: 'lookup-office', disabled: true }, h('option', { value: '' }, 'Зарежда се…'));
+  const paint = (offices) => {
+    const o = offices.find((x) => x.batch === select.value);
+    out.replaceChildren(o ? h('table', { class: 'variants-table' },
+      h('tbody', {}, o.tiers.map((t) => h('tr', {}, h('th', { scope: 'row' }, TIER_NAME[t.tier]), h('td', {}, tierText(t)))))) : '');
+  };
+  loadOffices(name).then((offices) => {
+    select.replaceChildren(h('option', { value: '' }, `Изберете (${offices.length})`), ...offices.map((o) => h('option', { value: o.batch }, o.name)));
+    select.disabled = false;
+    select.addEventListener('change', () => paint(offices));
+  }).catch(() => { select.replaceChildren(h('option', { value: '' }, 'Списъкът не се зареди')); });
+  return h('div', { class: 'field office-lookup' },
+    h('label', { for: 'lookup-office' }, `Държавната такса и срокът зависят от администрацията (${item.info.officeCount}). Вижте за Вашата:`),
+    select, out);
+}
+
 // Пакет: какво включва и колко струва всяко; клиентът плаща само нужните.
 function packageTable(item) {
   const list = packageOf(item);
@@ -779,6 +809,7 @@ async function viewServiceDetails(categoryName, name) {
             h('p', { class: 'muted' }, 'Цената на БУЛАДМИН е за нашата работа. Държавната такса се плаща на институцията.')),
           priceTable(item),
           variantsTable(item),
+          officeLookup(item, name),
           packageTable(item)),
         info.checklist?.length > 0 && h('section', { class: 'panel panel--small' }, h('h2', {}, 'Какво да подготвите'),
           h('ul', { class: 'checklist' }, info.checklist.map((x) => h('li', {}, icon('tick', 18), h('span', {}, x))))),
@@ -842,10 +873,18 @@ async function viewService(categoryName, service) {
     draft = { category, service, details: '', identityNumber: '', form: null, peopleInformed: false, fields: {}, companyId: applyFor, variant: '', discount: null, have: [] };
   }
   const pack = packageOf(item);
+  // Много администрации: клиентът избира администрацията и скоростта; таксата е от регистъра.
+  const officeMode = (info?.officeCount || 0) > 0;
+  let offices = null;
+  const officeVariant = () => {
+    const o = offices?.find((x) => x.batch === draft.office);
+    const t = o?.tiers.find((x) => x.tier === draft.tier) || o?.tiers[0];
+    return o && t ? { label: `${o.name}${TIER_LABEL[t.tier]}`, stateFeeCents: t.stateFeeCents, days: t.days } : null;
+  };
   const chosenNeed = () => pack.filter((x) => !(draft.have || []).includes(x.label));
   const variants = info?.variants || [];
   if (variants.length && !variants.some((v) => v.label === draft.variant)) draft.variant = variants[0].label;
-  const chosenVariant = () => variants.find((v) => v.label === draft.variant) || null;
+  const chosenVariant = () => (officeMode ? officeVariant() : variants.find((v) => v.label === draft.variant) || null);
   const alert = h('div', { 'aria-live': 'polite' });
   const submit = h('button', { class: 'btn btn--large', type: 'submit' }, icon('send', 18), 'Изпратете заявката');
   const applicantName = clientName(c);
@@ -856,10 +895,10 @@ async function viewService(categoryName, service) {
       ['Заявител', applicantName],
       ['Като', company ? 'представител на фирма' : (isCompany(c) ? 'Юридическо лице' : c.personType || 'Физическо лице')],
       ['Фирма', company ? `${company.companyName}, ЕИК ${company.eik}` : (isCompany(c) ? `ЕИК ${c.eik}` : '')],
-      ['Вариант', draft.variant],
+      [officeMode ? 'Администрация' : 'Вариант', officeMode ? officeVariant()?.label || 'изберете' : draft.variant],
       ['Пакет', pack.length ? `нужни ${chosenNeed().length} от ${pack.length}` : ''],
       ['БУЛАДМИН', pack.length && !chosenNeed().length ? '—' : feeText(item, chosenVariant(), chosenNeed())],
-      ['Държавна такса', pack.length && !chosenNeed().length ? '—' : stateFeeText(item, chosenVariant(), chosenNeed())],
+      ['Държавна такса', (pack.length && !chosenNeed().length) || (officeMode && !officeVariant()) ? '—' : stateFeeText(item, chosenVariant(), chosenNeed())],
       ['Отстъпка', draft.discount ? `${draft.discount.code}: ${draft.discount.label}` : ''],
       ['Общо', p.total !== null ? `${eur(p.total)} ориентировъчно${draft.discount ? ', преди отстъпката' : ''}` : ''],
       ['Срок', p.days !== null ? `${daysText(p.days)} в институцията` : ''],
@@ -895,6 +934,30 @@ async function viewService(categoryName, service) {
         h('span', { class: 'choice__body' }, h('strong', {}, v.label),
           h('span', { class: 'small muted' }, [p.days !== null && daysText(p.days), p.fee !== null && `БУЛАДМИН ${eur(p.fee)}`, `държавна такса ${stateFeeText(item, v)}`].filter(Boolean).join(' · '))));
     }))));
+
+  const tierBox = h('div', { class: 'variant-picker__list' });
+  const officeSelect = h('select', { id: 'f-office', name: 'office', disabled: true }, h('option', { value: '' }, 'Зарежда се списъкът…'));
+  const paintTiers = () => {
+    const o = offices?.find((x) => x.batch === draft.office);
+    if (o && !o.tiers.some((t) => t.tier === draft.tier)) draft.tier = 'normal';
+    tierBox.replaceChildren(...(o && o.tiers.length > 1 ? o.tiers.map((t) => h('label', { class: 'choice' },
+      h('input', { type: 'radio', name: 'tier', value: t.tier, checked: draft.tier === t.tier, onchange: () => { draft.tier = t.tier; paintAside(); } }),
+      h('span', { class: 'choice__body' }, h('strong', {}, TIER_NAME[t.tier]), h('span', { class: 'small muted' }, tierText(t))))) : o ? [h('p', { class: 'small muted' }, tierText(o.tiers[0]))] : []));
+  };
+  const officePicker = officeMode && h('div', { class: 'field full office-picker' },
+    h('label', { for: 'f-office' }, 'Администрация', h('span', { class: 'req', 'aria-hidden': 'true' }, ' *'), h('span', { class: 'field__hint' }, ' (например общината, от която е нужен документът)')),
+    officeSelect, tierBox);
+  if (officeMode) {
+    draft.tier ||= 'normal';
+    officeSelect.addEventListener('change', () => { draft.office = officeSelect.value; paintTiers(); paintAside(); });
+    loadOffices(service).then((list) => {
+      offices = list;
+      officeSelect.replaceChildren(h('option', { value: '' }, `Изберете (${list.length})`), ...list.map((o) => h('option', { value: o.batch, selected: draft.office === o.batch }, o.name)));
+      officeSelect.disabled = false;
+      paintTiers();
+      paintAside();
+    }).catch(() => { officeSelect.replaceChildren(h('option', { value: '' }, 'Списъкът не се зареди. Опреснете страницата.')); });
+  }
 
   // Пакет: за всяко „Нужно е“ или „Имам го“; по подразбиране всичко е нужно.
   const packagePicker = pack.length > 0 && h('fieldset', { class: 'field full package-picker' },
@@ -958,6 +1021,7 @@ async function viewService(categoryName, service) {
       h('section', { class: 'panel stack' },
         h('div', { class: 'form__grid' },
           variantPicker,
+          officePicker,
           packagePicker,
           needsIdentityAny && field({
             name: 'identityNumber', wrapClass: 'full',
@@ -979,6 +1043,7 @@ async function viewService(categoryName, service) {
       serviceCategory: category.name, service, details: draft.details, form: draft.form, peopleInformed: draft.peopleInformed,
       ...(variants.length ? { variant: draft.variant } : {}),
       ...(pack.length ? { packageNeed: chosenNeed().map((x) => x.label) } : {}),
+      ...(officeMode ? { office: draft.office || '', tier: draft.tier || 'normal' } : {}),
       ...(values.identityNumber ? { identityNumber: values.identityNumber } : {}),
       ...(values.discountCode ? { discountCode: values.discountCode } : {}),
     });
@@ -1014,6 +1079,7 @@ async function viewService(categoryName, service) {
         info?.checklist?.length > 0 && h('div', { class: 'alert alert--info' }, h('strong', {}, 'Подгответе: '), info.checklist.join(', ')),
         h('div', { class: 'form__grid' },
           variantPicker,
+          officePicker,
           packagePicker,
           companySelect,
           customFields,
@@ -1042,6 +1108,7 @@ async function viewService(categoryName, service) {
       out.service = service;
       if (variants.length) out.variant = draft.variant;
       if (pack.length) out.packageNeed = chosenNeed().map((x) => x.label);
+      if (officeMode) { out.office = draft.office || ''; out.tier = draft.tier || 'normal'; }
       for (const key of Object.keys(out)) if (/^pk-\d+$/.test(key)) delete out[key];
       if (info?.fields?.length) out.fields = fields;
       if (!out.discountCode) delete out.discountCode;

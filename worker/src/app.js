@@ -1325,6 +1325,16 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       if (!chosen) errors.variant = 'Изберете вариант.';
       else variantLine = `Вариант: ${chosen.label}`;
     }
+    // Много администрации (например всички общини): клиентът избира администрацията и скоростта.
+    if (custom?.officeCount) {
+      const choice = await services.officeChoice(service, clean(body.office, 10), clean(body.tier, 10));
+      if (!choice) errors.office = 'Изберете администрация.';
+      else {
+        const speed = { fast: ', бърза', express: ', експресна' }[choice.tier] || '';
+        const fee = choice.stateFeeCents === 0 ? 'без държавна такса' : choice.stateFeeCents === null ? 'държавна такса според случая' : `държавна такса ${(choice.stateFeeCents / 100).toFixed(2).replace('.', ',')} €`;
+        variantLine = [variantLine, `Администрация: ${choice.name}${speed} — ${fee}${choice.days !== null ? `, срок ${choice.days} дни` : ''}`].filter(Boolean).join('\n');
+      }
+    }
     // Пакет (например издирване на наследство): клиентът отбелязва кое му трябва и кое вече има.
     if (custom?.packageItems?.length) {
       const wanted = new Set((Array.isArray(body.packageNeed) ? body.packageNeed : []).map((x) => clean(x, 120)));

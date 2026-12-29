@@ -5,7 +5,7 @@ import { HttpError } from './errors.js';
 import { parseAmount } from './blanki.js';
 import { clean } from './validate.js';
 import { FORM_KINDS, PREFILL, readFormDefinition } from './formdef.js';
-import { combined, DAILY_CHECKS, diff, officesOf, requesterHeaders, snapshot } from './iisda.js';
+import { CHUNK_OFFICES, combined, DAILY_CHECKS, diff, isTable, officeChoices, officesOf, requesterHeaders, snapshot } from './iisda.js';
 
 const IMPORT_KEY = 'catalog';
 const IMPORT_CHUNK = 10;
@@ -68,6 +68,8 @@ export function serviceInfo(s) {
     stateFeeSource: s.stateFeeSource || '',
     variants: parse(s.variants, []),
     packageItems: parse(s.packageItems, []),
+    // Услуга с много администрации: клиентът избира от списъка (GET /api/catalog/offices).
+    officeCount: (() => { const l = parse(s.iisda, null); return isTable(l) ? l.count || 0 : 0; })(),
     keywords: s.keywords || '',
     featured: s.featured === 'Да',
     legalDays: s.legalDays ? Number(s.legalDays) : null,
@@ -99,6 +101,7 @@ export function mergeCatalog(base, rows, defaults = {}, imported = []) {
   const done = new Set(imported);
   const catalog = base.map((c) => ({ ...c, services: c.services.filter((name) => !done.has(name)) }));
   const info = {};
+  const tables = {};
   for (const c of catalog) {
     for (const name of c.services) {
       const entry = baseInfo(defaults[name], c);
@@ -124,8 +127,10 @@ export function mergeCatalog(base, rows, defaults = {}, imported = []) {
     // Връзката с регистъра (номер на администрация, вид услуга) е само за служителите.
     entry.variants = entry.variants.map(({ batch, tier, ...v }) => v);
     info[s.serviceName] = entry;
+    const link = parse(s.iisda, null);
+    if (isTable(link)) tables[s.serviceName] = link.table;
   }
-  return { catalog: catalog.filter((c) => c.services.length), info };
+  return { catalog: catalog.filter((c) => c.services.length), info, tables };
 }
 
 // Отговорите на клиента по полетата на услугата. Връща редове за описанието и грешките по полета.
@@ -188,7 +193,7 @@ export function createServices(deps) {
 
   // Категориите от таблицата „Категории“ дават описание, икона, подредба и адрес; скритата изчезва с услугите си.
   // Името на категорията не се сменя (по него се проверяват заявките), а се показва label.
-  function decorate({ catalog: list, info }, categoryRows) {
+  function decorate({ catalog: list, info, tables = {} }, categoryRows) {
     const byName = new Map(categoryRows.map((c) => [c.originalName || c.categoryName, c]));
     const out = [];
     list.forEach((c, i) => {
@@ -217,7 +222,7 @@ export function createServices(deps) {
         entry.slug = slug;
       }
     }
-    return { catalog: out, info };
+    return { catalog: out, info, tables };
   }
 
   function readService(body, current = {}) {
@@ -374,10 +379,30 @@ export function createServices(deps) {
     const old = parse(current?.iisda, null);
     const number = Number(body.iisda.number);
     const wanted = (Array.isArray(body.iisda.batches) ? body.iisda.batches : [body.iisda.batch]).map((b) => String(b || '').padStart(10, '0'));
-    const had = officesOf(old).map((o) => o.batch);
+    const had = isTable(old) ? (await iisda.readTable(old.table)).map((r) => r.b) : officesOf(old).map((o) => o.batch);
     if (old && old.number === number && wanted.length === had.length && wanted.every((b) => had.includes(b))) return {};
-    const { record } = await iisda.link(number, wanted);
+    const stages = Array.isArray(body.iisda.stages) ? body.iisda.stages.map((x) => String(x)) : [];
+    const { record } = await iisda.link(number, wanted, { stages });
     return { iisda: JSON.stringify(record) };
+  }
+
+  // Изборът на клиента при услуга с много администрации: администрацията и скоростта, с таксата и срока от таблицата.
+  async function officeList(serviceName) {
+    const { tables } = await catalog();
+    if (!iisda || !tables[serviceName]) return null;
+    return officeChoices(await iisda.readTable(tables[serviceName]));
+  }
+  async function officeChoice(serviceName, batch, tier) {
+    const list = await officeList(serviceName);
+    const office = list?.find((o) => o.batch === String(batch || ''));
+    const t = office?.tiers.find((x) => x.tier === (tier || 'normal'));
+    return office && t ? { name: office.name, tier: t.tier, stateFeeCents: t.stateFeeCents, days: t.days } : null;
+  }
+  async function catalogOffices(request) {
+    const name = clean(new URL(request.url).searchParams.get('service'), 100);
+    const offices = await officeList(name);
+    if (!offices) throw new HttpError(404, 'Услугата няма списък с администрации.');
+    return json({ offices }, 200, { 'cache-control': 'public, max-age=300' });
   }
 
   async function create(request) {
@@ -513,7 +538,7 @@ export function createServices(deps) {
       requesterMissing: requesterHeaders(company).missing,
       notifyEmail: company.notifyEmail || '',
       linked: rows.map((s) => ({ s, link: parse(s.iisda, null) })).filter((x) => x.link?.number).map(({ s, link }) => ({
-        id: s.id, serviceName: s.serviceName, serviceCategory: s.serviceCategory, number: link.number, batchName: officesOf(link).map((o) => o.batchName).join(', '),
+        id: s.id, serviceName: s.serviceName, serviceCategory: s.serviceCategory, number: link.number, batchName: isTable(link) ? link.batchName : officesOf(link).map((o) => o.batchName).join(', '),
         name: link.snapshot?.name || '', checkedAt: link.checkedAt, change: link.change, url: link.url,
       })).sort((a, b) => (b.change ? 1 : 0) - (a.change ? 1 : 0) || a.serviceName.localeCompare(b.serviceName, 'bg')),
     });
@@ -534,7 +559,15 @@ export function createServices(deps) {
   async function iisdaCompare(request, number) {
     requireOperator(await requireSession(request));
     needIisda();
-    const batches = String(new URL(request.url).searchParams.get('batches') || '').split(',').filter(Boolean);
+    const params = new URL(request.url).searchParams;
+    const batches = String(params.get('batches') || '').split(',').filter(Boolean);
+    // Много администрации: таксите се зареждат на части, само кратките редове.
+    if (params.get('rows') === '1') {
+      if (!batches.length || batches.length > CHUNK_OFFICES) throw new HttpError(422, `По 1 до ${CHUNK_OFFICES} администрации наведнъж.`);
+      const rows = await iisda.officeRows(number, batches.map((b) => String(b).padStart(10, '0')));
+      const found = rows.filter((r) => !r.missing);
+      return json({ rows: found, missing: rows.filter((r) => r.missing).map((r) => r.b), stage: found.length ? await iisda.stageRows(number, found) : '' });
+    }
     const { offices, suggestion } = await iisda.link(number, batches);
     return json({ offices, suggestion });
   }
@@ -548,6 +581,7 @@ export function createServices(deps) {
     const link = parse(s.iisda, null);
     if (!link?.number) throw new HttpError(422, 'Услугата не е свързана с Административния регистър.');
     const body = await readBody(request);
+    if (isTable(link)) return json({ service: await resolveTable(s, link, body.apply === true, operator) });
     const found = await Promise.all(officesOf(link).map((o) => iisda.details(o.batch, link.number).catch((err) => { if (err.status === 502) throw err; return null; })));
     const fresh = found.filter(Boolean);
     const patch = { updatedAt: nowIso(), updatedBy: operator.fullName || operator.id };
@@ -581,6 +615,59 @@ export function createServices(deps) {
     return json({ service: publicService({ ...s, ...patch }) });
   }
 
+  // Таблица с много администрации: „Приемете“ взима новите такси на променените, „Пренебрегнете“ запомня новото без да мени таксите.
+  async function resolveTable(s, link, apply, operator) {
+    const rows = await iisda.readTable(link.table);
+    // До 40 наведнъж (ограничението на заявките навън); останалите — със следващото натискане.
+    const changed = rows.filter((r) => r.c).slice(0, 40);
+    const fresh = await iisda.officeRows(link.number, changed.map((r) => r.b), { fresh: true });
+    const byBatch = new Map(fresh.map((r) => [r.b, r]));
+    const next = [];
+    for (const r of rows) {
+      if (!r.c || !changed.includes(r)) { next.push(r); continue; }
+      const now2 = byBatch.get(r.b);
+      if (!now2 || now2.missing) continue; // вече не я предоставя
+      next.push(apply ? now2 : { ...r, s: now2.s, c: undefined });
+    }
+    const patch = { updatedAt: nowIso(), updatedBy: operator.fullName || operator.id };
+    if (!next.length) patch.iisda = '';
+    else {
+      await iisda.saveTable(link.table, next);
+      const left = next.filter((r) => r.c).flatMap((r) => r.c.map((c) => ({ ...c, label: `${r.n}: ${c.label}` })));
+      patch.iisda = JSON.stringify({ ...link, count: next.length, batchName: `${next.length} администрации`, change: left.length ? { at: link.change?.at || now().toISOString(), changes: left.slice(0, 30), total: left.length } : null, checkedAt: now().toISOString() });
+      if (apply) patch.serviceVersion = String(Number(s.serviceVersion || 1) + 1);
+    }
+    await store.update('services', s.id, patch);
+    cache = null;
+    return publicService({ ...s, ...patch });
+  }
+
+  // Нощна проверка на част от таблицата: от мястото, до което стигнахме миналата нощ.
+  async function checkTable(s, link, budget, changed) {
+    const rows = await iisda.readTable(link.table);
+    if (!rows.length) return 0;
+    const count = Math.min(budget, rows.length);
+    const start = (link.cursor || 0) % rows.length;
+    const pick = Array.from({ length: count }, (_, i) => (start + i) % rows.length);
+    const fresh = await iisda.officeRows(link.number, pick.map((i) => rows[i].b), { fresh: true });
+    const found = [];
+    pick.forEach((i, k) => {
+      const r = rows[i];
+      const now2 = fresh[k];
+      const changes = diff(r.s, now2 && !now2.missing ? now2.s : null);
+      const before = JSON.stringify(r.c || null);
+      r.c = changes.length ? changes : undefined;
+      if (changes.length && before !== JSON.stringify(changes)) found.push(...changes.map((c) => ({ ...c, label: `${r.n}: ${c.label}` })));
+    });
+    await iisda.saveTable(link.table, rows);
+    const all = rows.filter((r) => r.c).flatMap((r) => r.c.map((c) => ({ ...c, label: `${r.n}: ${c.label}` })));
+    const next = { ...link, cursor: (start + count) % rows.length, checkedAt: now().toISOString() };
+    next.change = all.length ? { at: found.length ? now().toISOString() : link.change?.at || now().toISOString(), changes: all.slice(0, 30), total: all.length } : null;
+    if (found.length) changed.push({ name: s.serviceName, changes: found });
+    await store.update('services', s.id, { iisda: JSON.stringify(next) });
+    return count;
+  }
+
   // Всяка нощ: списъкът с услугите на регистъра (веднъж седмично) и проверка на свързаните услуги, по няколко на нощ.
   async function iisdaDaily() {
     const summary = { iisdaChecked: 0, iisdaChanged: 0, iisdaErrors: 0 };
@@ -592,11 +679,23 @@ export function createServices(deps) {
       summary.iisdaErrors++;
       console.error('iisda index failed', err.message);
     }
-    const linked = (await store.list('services')).map((s) => ({ s, link: parse(s.iisda, null) })).filter((x) => x.link?.number && officesOf(x.link).length);
+    const linked = (await store.list('services')).map((s) => ({ s, link: parse(s.iisda, null) })).filter((x) => x.link?.number && (isTable(x.link) || officesOf(x.link).length));
     linked.sort((a, b) => String(a.link.checkedAt || '').localeCompare(String(b.link.checkedAt || '')));
     const changed = [];
     let budget = DAILY_CHECKS;
     for (const { s, link } of linked) {
+      if (isTable(link)) {
+        // Голямата таблица взима остатъка от нощта (поне 10), останалото продължава утре.
+        if (budget < 10) continue;
+        try {
+          budget -= await checkTable(s, link, budget, changed);
+          summary.iisdaChecked++;
+        } catch (err) {
+          summary.iisdaErrors++;
+          console.error('iisda table check failed', s.id, err.message);
+        }
+        continue;
+      }
       const offices = officesOf(link);
       if (offices.length > budget) break;
       budget -= offices.length;
@@ -641,6 +740,7 @@ export function createServices(deps) {
     ['POST', /^\/api\/admin\/services\/([\w-]{1,60})\/iisda$/, iisdaResolve],
     ['PATCH', /^\/api\/admin\/services\/([\w-]{1,60})$/, update],
     ['GET', /^\/api\/admin\/iisda\/search$/, iisdaSearch],
+    ['GET', /^\/api\/catalog\/offices$/, catalogOffices],
     ['GET', /^\/api\/admin\/iisda\/status$/, iisdaStatus],
     ['GET', /^\/api\/admin\/iisda\/services\/(\d{1,9})$/, iisdaService],
     ['GET', /^\/api\/admin\/iisda\/services\/(\d{1,9})\/compare$/, iisdaCompare],
@@ -650,6 +750,7 @@ export function createServices(deps) {
     catalog,
     iisdaDaily,
     clearCache: () => { cache = null; },
+    officeChoice,
     route(request, path) {
       for (const [method, pattern, fn] of routes) {
         if (request.method !== method) continue;

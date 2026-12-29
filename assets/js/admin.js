@@ -3,12 +3,12 @@ import {
   field, identityFields,
   loginLabel, markClean, markDirty, mount, mountShell, pageHead, thread, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill,
   timeAgo, toast, uploadFile,
-} from './core.js?v=315cb5f69b';
+} from './core.js?v=818fa4d151';
 import {
   dashboardExtras, replyPicker, requestPanels, viewReplies, viewServices, viewTemplates,
-} from './admin-extras.js?v=315cb5f69b';
-import { orgSettingsCard, viewCategories, viewDiscounts } from './admin-catalog.js?v=315cb5f69b';
-import { viewIisda } from './admin-iisda.js?v=315cb5f69b';
+} from './admin-extras.js?v=818fa4d151';
+import { orgSettingsCard, viewCategories, viewDiscounts } from './admin-catalog.js?v=818fa4d151';
+import { viewIisda } from './admin-iisda.js?v=818fa4d151';
 
 let shell;
 let main;

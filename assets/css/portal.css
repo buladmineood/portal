@@ -1218,5 +1218,11 @@ a.cat-list__item { text-decoration: none; }
 .doc-links li { display: flex; gap: 8px; align-items: center; }
 .iisda-detail fieldset .check { display: flex; }
 .field-warn { margin: -4px 0 0; color: var(--gold-ink); font-weight: 600; }
+.iisda-all { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.iisda-table { max-height: 520px; overflow: auto; }
+.iisda-table thead th { position: sticky; top: 0; background: var(--paper); }
+.iisda-progress { width: min(320px, 100%); }
+.office-lookup select, .office-picker select { max-width: 100%; }
+.office-picker .variant-picker__list { margin-top: 8px; }
 .iisda-offices { display: grid; gap: 4px; max-height: 280px; overflow: auto; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
 .iisda-office[hidden] { display: none; }
