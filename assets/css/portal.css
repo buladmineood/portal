@@ -1200,3 +1200,5 @@ a.cat-list__item { text-decoration: none; }
 .doc-links li { display: flex; gap: 8px; align-items: center; }
 .iisda-detail fieldset .check { display: flex; }
 .field-warn { margin: -4px 0 0; color: var(--gold-ink); font-weight: 600; }
+.iisda-offices { display: grid; gap: 4px; max-height: 280px; overflow: auto; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
+.iisda-office[hidden] { display: none; }

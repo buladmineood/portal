@@ -261,7 +261,7 @@ test('каталог: държавна такса, варианти и подр�
   const dup = await api('POST', '/api/admin/services', { as: 'op', body: { ...base, variants: [{ label: 'Бърза' }, { label: 'Бърза' }] } });
   assert.equal(dup.status, 422);
   assert.ok(dup.data.error.fields.variants);
-  const many = await api('POST', '/api/admin/services', { as: 'op', body: { ...base, variants: Array.from({ length: 7 }, (_, i) => ({ label: `В${i}` })) } });
+  const many = await api('POST', '/api/admin/services', { as: 'op', body: { ...base, variants: Array.from({ length: 31 }, (_, i) => ({ label: `В${i}` })) } });
   assert.equal(many.status, 422);
 
   const created = await api('POST', '/api/admin/services', { as: 'op', body: {

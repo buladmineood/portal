@@ -242,3 +242,59 @@ test('ИИСДА: имейл за известия от „Настройки“
   assert.equal(status.data.notifyEmail, 'office@buladmin.test, iisda@buladmin.test');
   assert.deepEqual(status.data.linked.map((x) => [x.serviceName, x.number, !!x.change]), [['Скица', 360, true]]);
 });
+
+test('ИИСДА: няколко администрации, всяка със своята такса като избор за клиента; промяна само при една', async () => {
+  const { store } = setup();
+  const fees = { '0000000587': '20', '0000000600': '30' };
+  const names = { '0000000587': 'Община Плевен', '0000000600': 'Община Долни Дъбник' };
+  const fetchImpl = async (url, init = {}) => {
+    const op = (/action="([^"]+)"/.exec(init.headers?.['content-type'] || '')?.[1] || '').split('/').pop();
+    if (op === 'SearchBatchesForAdmService') return new Response(envelope(op, '<SearchBatchesForAdmServiceResult ServiceNumber="360" ServiceStatus="Registered"><BatchIdentNumber>0000000587</BatchIdentNumber><BatchIdentNumber>0000000600</BatchIdentNumber></SearchBatchesForAdmServiceResult>'));
+    if (op === 'SearchBatchesIdentificationInfo') return new Response(`<r>${Object.entries(names).map(([k, v]) => `<BatchIdentificationInfoType IdentificationNumber="${k}" Name="${v}" Status="Active"/>`).join('')}</r>`);
+    if (op === 'SearchAdmServiceMainData') return new Response(mainData);
+    if (op === 'SearchAdmServices') {
+      const b = /<batchIdentificationNumber>(\d+)</.exec(init.body)[1];
+      return new Response(details(fees[b]).replace(/BatchName="[^"]*"/, `BatchName="${names[b]}"`));
+    }
+    return new Response('', { status: 404 });
+  };
+  const clock = { t: Date.parse('2026-12-01T09:00:00Z') };
+  const app = createApp({ env, store, fetchImpl, now: () => new Date(clock.t), fetchShell: async () => SHELL });
+  const call = async (method, path, body) => {
+    const headers = { cookie: `${SESSION_COOKIE}=${await signToken({ sub: 'operator:op@bulmail.eu', provider: 'operator', principalId: 'op@bulmail.eu', ver: '0' }, env.SESSION_SECRET, 3600, clock.t)}` };
+    if (method !== 'GET') headers.origin = ORIGIN;
+    if (body) headers['content-type'] = 'application/json';
+    const res = await app(new Request(`${ORIGIN}${path}`, { method, headers, body: body && JSON.stringify(body) }));
+    return { status: res.status, data: await res.json() };
+  };
+  const prov = await call('GET', '/api/admin/iisda/services/360');
+  assert.equal(prov.data.providers.length, 2);
+  const cmp = await call('GET', '/api/admin/iisda/services/360/compare?batches=587,600');
+  assert.equal(cmp.status, 200, JSON.stringify(cmp.data));
+  assert.deepEqual(cmp.data.suggestion.variants.map((v) => [v.label, v.stateFeeCents, v.days]), [
+    ['Община Плевен', 1023, 7], ['Община Плевен, бърза', 2045, 3], ['Община Долни Дъбник', 1534, 7], ['Община Долни Дъбник, бърза', 2045, 3],
+  ]);
+  assert.equal(cmp.data.suggestion.stateFeeNote, 'според избраната администрация');
+  const variants = cmp.data.suggestion.variants.map((v) => ({ label: v.label, fee: '25,00', stateFee: (v.stateFeeCents / 100).toFixed(2).replace('.', ','), days: v.days, batch: v.batch, tier: v.tier }));
+  const created = await call('POST', '/api/admin/services', { serviceName: 'Удостоверение от общината', serviceCategory: 'Имоти', serviceStatus: 'Публикувана', variants, iisda: { number: 360, batches: ['587', '600'] } });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const id = created.data.service.id;
+  assert.deepEqual(created.data.service.iisdaLink.offices.map((o) => o.batchName), ['Община Плевен', 'Община Долни Дъбник']);
+  assert.equal(created.data.service.variants[2].batch, '0000000600');
+
+  fees['0000000600'] = '40';
+  const run = await app.iisdaDaily();
+  assert.equal(run.iisdaChanged, 1);
+  const row = (await call('GET', '/api/admin/services')).data.services.find((s) => s.id === id);
+  assert.deepEqual(row.iisdaLink.change.changes.map((c) => c.label), ['Община Долни Дъбник: Такса (обикновена)']);
+  const ok = await call('POST', `/api/admin/services/${id}/iisda`, { apply: true });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.data.service.variants.map((v) => [v.label, v.feeCents, v.stateFeeCents]), [
+    ['Община Плевен', 2500, 1023], ['Община Плевен, бърза', 2500, 2045], ['Община Долни Дъбник', 2500, 2045], ['Община Долни Дъбник, бърза', 2500, 2045],
+  ]);
+  // Клиентът избира администрацията като вариант.
+  await app(new Request(`${ORIGIN}/api/meta`));
+  const meta = await (await app(new Request(`${ORIGIN}/api/meta`))).json();
+  assert.equal(meta.serviceInfo['Удостоверение от общината'].variants.length, 4);
+  assert.ok(!JSON.stringify(meta.serviceInfo['Удостоверение от общината']).includes('0000000600'));
+});

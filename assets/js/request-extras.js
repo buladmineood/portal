@@ -1,7 +1,7 @@
 // Клиентът по заявката: оферта, плащане, документи за подпис, доставка, подаване в институция и оценка.
 import {
   api, confirmDialog, copyButton, formatDate, formatTime, h, icon, showError, showFieldErrors, toast,
-} from './core.js?v=29d7e9fff6';
+} from './core.js?v=0dedcd02ab';
 
 export const eur = (cents) => `${(Number(cents || 0) / 100).toLocaleString('bg-BG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
 const enc = encodeURIComponent;

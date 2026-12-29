@@ -2,9 +2,9 @@
 // Отделно: страниците „Бланки“ и „Готови отговори“ и допълненията към таблото.
 import {
   api, confirmDialog, emptyState, formatDate, formatTime, formDialog, h, icon, pageHead, showError, showFieldErrors, timeAgo, toast,
-} from './core.js?v=29d7e9fff6';
-import { formEditor, legacyToForm } from './admin-catalog.js?v=29d7e9fff6';
-import { iisdaPanel, requesterAlert } from './admin-iisda.js?v=29d7e9fff6';
+} from './core.js?v=0dedcd02ab';
+import { formEditor, legacyToForm } from './admin-catalog.js?v=0dedcd02ab';
+import { iisdaPanel, requesterAlert } from './admin-iisda.js?v=0dedcd02ab';
 
 const enc = encodeURIComponent;
 export const eur = (cents) => `${(Number(cents || 0) / 100).toLocaleString('bg-BG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
@@ -545,7 +545,7 @@ const slugify = (text) => String(text || '').toLowerCase().replace(/[а-яѝ]/g,
   .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80).replace(/-+$/, '');
 const AVAIL_PILL = { 'Временно спряна': ['Временно спряна', 'Изпратена'], 'Не се предлага': ['Не се предлага', 'Отменена'] };
 const STATUS_PILL = { Публикувана: 'Приета', Скрита: 'Отменена', Чернова: 'Изпратена' };
-const MAX_VARIANTS = 6;
+const MAX_VARIANTS = 30;
 let importRunning = false;
 const daysText = (d) => (d === 0 ? 'в деня на подаване' : `до ${d} ${d === 1 ? 'ден' : 'дни'}`);
 const centsText = (c) => (c === null || c === undefined || c === '' ? '' : amountText(c));
@@ -707,7 +707,8 @@ export async function viewServices(page, { isAdmin }) {
     const variantRows = h('div', { class: 'stack-tight' });
     const addVariantBtn = h('button', { class: 'link-btn small', type: 'button', onclick: () => { addVariant(); updatePreview(); } }, '+ Добавете вариант');
     const addVariant = (v = {}) => {
-      const row = h('div', { class: 'variant-row', 'data-variant': '' },
+      // batch/tier: вариант от Административния регистър (коя администрация и скорост), за да се обновява.
+      const row = h('div', { class: 'variant-row', 'data-variant': '', 'data-batch': v.batch || undefined, 'data-tier': v.tier || undefined },
         h('div', { class: 'field' }, h('input', { 'data-k': 'label', value: v.label || '', maxlength: 80, placeholder: 'Например Експресна', 'aria-label': 'Име на варианта' })),
         h('div', { class: 'field' }, h('input', { 'data-k': 'fee', value: centsText(v.feeCents), inputmode: 'decimal', placeholder: 'БУЛАДМИН, €', 'aria-label': 'Цена на БУЛАДМИН за варианта' })),
         h('div', { class: 'field' }, h('input', { 'data-k': 'stateFee', value: centsText(v.stateFeeCents), inputmode: 'decimal', placeholder: 'Държ. такса, €', 'aria-label': 'Държавна такса за варианта' })),
@@ -728,7 +729,7 @@ export async function viewServices(page, { isAdmin }) {
           labeled('stateFeeSource', 'Връзка към тарифата', text('stateFeeSource', s.stateFeeSource || '', { inputmode: 'url', placeholder: 'https://', maxlength: 400 }), 'по желание')),
         labeled('stateFeeNote', 'Пояснение', text('stateFeeNote', s.stateFeeNote || '', { maxlength: 250, placeholder: 'Например: при електронно подаване, чл. 16а от Тарифата' }))),
       h('fieldset', { class: 'stack-tight' }, h('legend', {}, 'Варианти'),
-        h('p', { class: 'small muted' }, `Например обикновена и експресна поръчка. Клиентът избира един във формуляра. Празна сума = същата като основната. До ${MAX_VARIANTS} варианта.`),
+        h('p', { class: 'small muted' }, `Например обикновена и експресна поръчка или различните администрации (общини) от Административния регистър. Клиентът избира един във формуляра. Празна сума = същата като основната. До ${MAX_VARIANTS} варианта.`),
         h('div', { class: 'variant-row variant-row--head small muted', 'aria-hidden': 'true' }, h('span', {}, 'Вариант'), h('span', {}, 'БУЛАДМИН'), h('span', {}, 'Държ. такса'), h('span', {}, 'Дни'), h('span', {})),
         variantRows,
         isAdmin && addVariantBtn),
@@ -834,13 +835,24 @@ export async function viewServices(page, { isAdmin }) {
         el.stateFee.value = sg.stateFeeCents === null ? '' : centsText(sg.stateFeeCents);
         if (sg.stateFeeNote) el.stateFeeNote.value = sg.stateFeeNote;
         const rows = [...variantRows.querySelectorAll('[data-variant]')];
+        const labelOf = (r) => r.querySelector('[data-k=label]').value.trim().toLocaleLowerCase('bg');
+        const used = new Set();
         for (const v of sg.variants) {
-          const row = rows.find((r) => r.querySelector('[data-k=label]').value.trim().toLocaleLowerCase('bg') === v.label.toLocaleLowerCase('bg'));
+          // Същата администрация и скорост, а за по-старите варианти: същото име. Цената на БУЛАДМИН остава.
+          const row = rows.find((r) => !used.has(r) && ((v.batch && r.dataset.batch === v.batch && r.dataset.tier === v.tier) || (!r.dataset.batch && labelOf(r) === v.label.toLocaleLowerCase('bg'))));
           if (row) {
+            used.add(row);
             row.querySelector('[data-k=stateFee]').value = centsText(v.stateFeeCents);
             if (opts.term && v.days !== null) row.querySelector('[data-k=days]').value = v.days;
-          } else if (variantRows.children.length < MAX_VARIANTS) addVariant({ label: v.label, stateFeeCents: v.stateFeeCents, days: opts.term ? v.days : null });
+            if (v.batch) { row.dataset.batch = v.batch; row.dataset.tier = v.tier; }
+          } else if (variantRows.children.length < MAX_VARIANTS) {
+            addVariant({ label: v.label, stateFeeCents: v.stateFeeCents, days: opts.term ? v.days : null, batch: v.batch, tier: v.tier });
+          }
         }
+        // Администрация, която вече не е отбелязана, отпада от изборите.
+        const keep = new Set(sg.variants.map((v) => v.batch).filter(Boolean));
+        for (const r of rows) if (r.dataset.batch && !keep.has(r.dataset.batch)) r.remove();
+        syncVariants();
       }
       if (opts.term && sg.legalDays !== null) el.legalDays.value = sg.legalDays;
       if (opts.checklist && sg.checklist.length) {
@@ -870,6 +882,7 @@ export async function viewServices(page, { isAdmin }) {
     const readVariants = () => [...variantRows.querySelectorAll('[data-variant]')].map((row, i) => {
       const v = {};
       row.querySelectorAll('[data-k]').forEach((input) => { input.name = `variants.${i}.${input.dataset.k}`; v[input.dataset.k] = input.value; });
+      if (row.dataset.batch) { v.batch = row.dataset.batch; v.tier = row.dataset.tier || 'normal'; }
       return v;
     });
     function updatePreview() {

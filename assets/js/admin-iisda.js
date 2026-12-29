@@ -1,9 +1,10 @@
 // Раздел „Адм. регистър“ в конструктора на услуги: търсене в Административния регистър (ИИСДА), избор на
 // администрацията, преглед на таксите, срока и образците и попълване на услугата с тях.
 // След запазване връзката остава и всяка нощ проверяваме за промени; откритите се приемат или пренебрегват тук.
-import { api, formatTime, h, icon, toast } from './core.js?v=29d7e9fff6';
+import { api, formatTime, h, icon, toast } from './core.js?v=0dedcd02ab';
 
 const enc = encodeURIComponent;
+const MAX_OFFICES = 10;
 const eur = (cents) => `${(Number(cents || 0) / 100).toLocaleString('bg-BG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
 const original = (v, cur) => (v === null || v === undefined || v === '' ? '' : `${String(v).replace('.', ',')} ${cur === 'BGN' ? 'лв.' : cur === 'EUR' ? '€' : cur}`);
 // Предупреждение за липсващите данни на БУЛАДМИН с бутон към полето в „Настройки“.
@@ -52,7 +53,7 @@ export function iisdaPanel({ service, isAdmin, requesterMissing = [], fill, setL
       h('div', { class: 'row row--between' },
         h('div', {}, h('p', { class: 'eyebrow' }, `Свързана с услуга № ${linked.number}`), h('h3', { class: 'small-title' }, snap.name || 'Услуга от регистъра')),
         h('span', { class: 'pill', 'data-offer': change ? 'Изпратена' : 'Приета' }, change ? 'Има промяна' : 'Следи се')),
-      h('p', { class: 'small muted' }, linked.batchName, linked.checkedAt ? ` · проверена ${formatTime(linked.checkedAt)}` : '',
+      h('p', { class: 'small muted' }, (linked.offices || [linked]).map((o) => o.batchName).join(', '), linked.checkedAt ? ` · проверена ${formatTime(linked.checkedAt)}` : '',
         linked.url ? [' · ', external(linked.url, 'страница в регистъра')] : ''),
       change && h('div', { class: 'alert alert--warn stack-tight', role: 'status' },
         h('strong', {}, `В регистъра има промяна от ${formatTime(change.at)}:`),
@@ -93,22 +94,44 @@ export function iisdaPanel({ service, isAdmin, requesterMissing = [], fill, setL
     try {
       const r = await api(`/admin/iisda/services/${x.number}`);
       if (!r.providers.length) { say('В регистъра няма администрация, която да предоставя тази услуга.', 'warn'); return; }
-      if (r.providers.length === 1) { await show(x.number, r.providers[0].batch); return; }
-      say(`Услугата се предоставя от ${r.providers.length} администрации. Изберете тази, при която подаваме.`);
-      const filter = h('input', { type: 'search', placeholder: 'Филтър по име, например София', 'aria-label': 'Филтър на администрациите' });
-      const pick = h('select', { size: Math.min(8, r.providers.length), 'aria-label': 'Администрация' }, r.providers.map((p) => h('option', { value: p.batch }, p.name)));
+      if (r.providers.length === 1) { await show(x.number, [r.providers[0].batch]); return; }
+      // Няколко администрации: отбелязват се една или повече; всяка става избор за клиента със своята такса.
+      say(`Услугата се предоставя от ${r.providers.length} администрации. Отбележете тези, при които подаваме (до ${MAX_OFFICES}).`);
+      const already = new Set(linked?.number === x.number ? (linked.offices || [linked]).map((o) => o.batch) : []);
+      const count = h('span', { class: 'small muted' });
+      const boxes = r.providers.map((p) => h('label', { class: 'check iisda-office' }, h('input', { type: 'checkbox', value: p.batch, checked: already.has(p.batch) }), h('span', {}, p.name)));
+      const chosen = () => boxes.map((l) => l.querySelector('input')).filter((i) => i.checked).map((i) => i.value);
+      const recount = () => {
+        const n = chosen().length;
+        count.textContent = n ? `Отбелязани: ${n}${n > MAX_OFFICES ? ` (най-много ${MAX_OFFICES})` : ''}` : 'Няма отбелязани';
+        count.classList.toggle('field-warn', n > MAX_OFFICES);
+      };
+      boxes.forEach((l) => l.querySelector('input').addEventListener('change', recount));
+      recount();
+      const filter = h('input', { type: 'search', placeholder: 'Филтър по име, например Плевен', 'aria-label': 'Филтър на администрациите' });
       filter.addEventListener('input', () => {
         const t = filter.value.trim().toLocaleLowerCase('bg');
-        for (const o of pick.options) o.hidden = !!t && !o.textContent.toLocaleLowerCase('bg').includes(t);
+        for (const l of boxes) l.hidden = !!t && !l.textContent.toLocaleLowerCase('bg').includes(t);
       });
       filter.addEventListener('keydown', (e) => { if (e.key === 'Enter') e.preventDefault(); });
-      detail.replaceChildren(h('div', { class: 'stack-tight' },
-        r.providers.length > 8 && filter, pick,
-        h('div', {}, h('button', { class: 'btn btn--small', type: 'button', onclick: () => pick.value && show(x.number, pick.value) }, 'Покажете данните'))));
+      detail.replaceChildren(h('div', { class: 'stack-tight iisda-detail' },
+        r.providers.length > 8 && filter,
+        h('div', { class: 'iisda-offices' }, boxes),
+        h('div', { class: 'row' }, h('button', {
+          class: 'btn btn--small', type: 'button',
+          onclick: () => {
+            const list = chosen();
+            if (!list.length) { say('Отбележете поне една администрация.', 'warn'); return; }
+            if (list.length > MAX_OFFICES) { say(`Отбележете до ${MAX_OFFICES} администрации.`, 'warn'); return; }
+            show(x.number, list);
+          },
+        }, 'Покажете таксите'), count)));
     } catch (err) { fail(err); }
   }
 
-  async function show(number, batch) {
+  async function show(number, batches) {
+    if (batches.length > 1) { await compare(number, batches); return; }
+    const batch = batches[0];
     say('Зареждаме данните от регистъра…');
     try {
       const { details: d, suggestion: sg } = await api(`/admin/iisda/services/${number}/${enc(batch)}`);
@@ -122,7 +145,7 @@ export function iisdaPanel({ service, isAdmin, requesterMissing = [], fill, setL
       const apply = () => {
         const on = (n) => box.querySelector(`[name=iisda-${n}]`)?.checked;
         fill(sg, { fees: on('fees'), term: on('term'), description: on('description'), checklist: on('checklist') });
-        setLink({ number: d.number, batch: d.batch });
+        setLink({ number: d.number, batches: [d.batch] });
         say('Попълнено. Проверете разделите и запазете услугата: тогава връзката остава и следим за промени всяка нощ.', 'ok');
       };
       detail.replaceChildren(h('section', { class: 'card stack iisda-detail' },
@@ -144,6 +167,49 @@ export function iisdaPanel({ service, isAdmin, requesterMissing = [], fill, setL
           h('ul', { class: 'small' }, d.documents.map((x) => h('li', {}, x.url ? external(x.url, x.name) : x.name)))),
         d.legalBasis.length > 0 && h('details', {}, h('summary', {}, 'Правно основание'), h('ul', { class: 'small' }, d.legalBasis.map((x) => h('li', {}, x)))),
         d.stages.length > 0 && h('details', {}, h('summary', {}, 'Етапи'), d.stages.map((st) => h('div', { class: 'stack-tight' }, h('strong', { class: 'small' }, st.name), h('p', { class: 'small muted pre-line' }, st.text)))),
+        isAdmin && box,
+        isAdmin && h('div', {}, h('button', { class: 'btn', type: 'button', onclick: apply }, icon('tick', 16), linked ? 'Попълнете и сменете връзката' : 'Попълнете и свържете'))));
+    } catch (err) { fail(err); }
+  }
+
+  // Таксите на няколко администрации една до друга; „Попълнете“ прави по един избор за клиента за всяка.
+  async function compare(number, batches) {
+    say(`Зареждаме таксите на ${batches.length} администрации…`);
+    try {
+      const { offices, suggestion: sg } = await api(`/admin/iisda/services/${number}/compare?batches=${batches.map(enc).join(',')}`);
+      say('');
+      const cell = (p, key) => {
+        if (!p) return '—';
+        if (p.kind === 'Free') return key === 'normal' ? 'не се дължи' : '—';
+        if (p.computed) return key === 'normal' ? 'според случая' : '—';
+        const c = p[`${key}Cents`];
+        return c === null || c === undefined ? '—' : `${eur(c)}${p.currency === 'BGN' ? ` (${original(p[key], 'BGN')})` : ''}`;
+      };
+      const first = offices[0].details;
+      const opt = (name, label, checked, disabled) => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: `iisda-${name}`, checked, disabled }), h('span', {}, label));
+      const box = h('fieldset', { class: 'stack-tight' }, h('legend', {}, 'Какво да попълним в услугата'),
+        opt('fees', `Избор на администрация за клиента с нейната такса (${sg.variants.length} ${sg.variants.length === 1 ? 'избор' : 'избора'})`, true),
+        opt('term', 'Срокът на всяка администрация', true),
+        opt('description', 'Описание (заменя сегашното)', false, !sg.description),
+        opt('checklist', 'Необходими документи към „Какво да подготви клиентът“', sg.checklist.length > 0, !sg.checklist.length));
+      const apply = () => {
+        const on = (n) => box.querySelector(`[name=iisda-${n}]`)?.checked;
+        fill(sg, { fees: on('fees'), term: on('term'), description: on('description'), checklist: on('checklist') });
+        setLink({ number, batches: offices.map((o) => o.details.batch) });
+        say('Попълнено: всяка администрация е избор в „Цена и срок“ → „Варианти“. Добавете цената на БУЛАДМИН и запазете услугата.', 'ok');
+      };
+      detail.replaceChildren(h('section', { class: 'card stack iisda-detail' },
+        h('div', {}, h('p', { class: 'eyebrow' }, `№ ${number} · ${offices.length} администрации`), h('h3', {}, first.name)),
+        h('div', { class: 'table-wrap' }, h('table', { class: 'variants-table iisda-compare' },
+          h('thead', {}, h('tr', {}, ['Администрация', 'Обикновена', 'Бърза', 'Експресна', 'Срок'].map((t) => h('th', { scope: 'col' }, t)))),
+          h('tbody', {}, offices.map(({ details: d }) => h('tr', {},
+            h('td', {}, d.url ? external(d.url, d.batchName) : d.batchName),
+            h('td', {}, cell(d.payment, 'normal')), h('td', {}, cell(d.payment, 'fast')), h('td', {}, cell(d.payment, 'express')),
+            h('td', { class: 'small' }, d.grantTerm || '—')))))),
+        offices.some((o) => o.details.payment?.currency === 'BGN') && h('p', { class: 'small muted' }, 'Таксите в лева са превърнати в евро по фиксирания курс 1,95583.'),
+        offices.map(({ details: d }) => (d.documents.length || d.payment?.note) && h('details', {}, h('summary', {}, `${d.batchName}: образци и пояснения`),
+          d.payment?.note && h('p', { class: 'small pre-line' }, d.payment.note),
+          d.documents.length > 0 && h('ul', { class: 'small' }, d.documents.map((x) => h('li', {}, x.url ? external(x.url, x.name) : x.name))))),
         isAdmin && box,
         isAdmin && h('div', {}, h('button', { class: 'btn', type: 'button', onclick: apply }, icon('tick', 16), linked ? 'Попълнете и сменете връзката' : 'Попълнете и свържете'))));
     } catch (err) { fail(err); }

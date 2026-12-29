@@ -3,11 +3,11 @@ import {
   fillField, icon, identityFields, isShown, registerLookup, thread, TRACK, uploadFile,
   loginLabel, markClean, mount, mountShell, pageHead, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill, timeAgo,
   toast, tracker,
-} from './core.js?v=29d7e9fff6';
+} from './core.js?v=0dedcd02ab';
 import {
   pickFromVault, viewCompanies, viewCompany, viewDocuments, viewInvite,
-} from './moi.js?v=29d7e9fff6';
-import { clientCards, eur } from './request-extras.js?v=29d7e9fff6';
+} from './moi.js?v=0dedcd02ab';
+import { clientCards, eur } from './request-extras.js?v=0dedcd02ab';
 
 let main;
 let shell;
@@ -833,7 +833,18 @@ async function viewService(categoryName, service) {
   const paintAside = () => aside.replaceChildren(summaryCard('Вашата заявка', asideRows()));
   paintAside();
 
-  const variantPicker = variants.length > 0 && h('fieldset', { class: 'field full variant-picker' },
+  // Много избори (например общини): падащ списък вместо карти.
+  const variantLine = (v) => { const p = pricesOf(item, v); return [p.days !== null && daysText(p.days), p.fee !== null && `БУЛАДМИН ${eur(p.fee)}`, `държавна такса ${stateFeeText(item, v)}`].filter(Boolean).join(' · '); };
+  const variantNote = h('p', { class: 'small muted' });
+  const variantSelect = variants.length > 6 && h('div', { class: 'field full' },
+    h('label', { for: 'f-variant' }, 'Изберете вариант', h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')),
+    h('select', {
+      id: 'f-variant', name: 'variant',
+      onchange: (e) => { draft.variant = e.target.value; variantNote.textContent = variantLine(chosenVariant()); paintAside(); },
+    }, variants.map((v) => h('option', { value: v.label, selected: draft.variant === v.label }, v.label))),
+    variantNote);
+  if (variantSelect) variantNote.textContent = variantLine(chosenVariant() || variants[0]);
+  const variantPicker = variantSelect || (variants.length > 0 && h('fieldset', { class: 'field full variant-picker' },
     h('legend', {}, 'Изберете вариант', h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')),
     h('div', { class: 'variant-picker__list' }, variants.map((v) => {
       const p = pricesOf(item, v);
@@ -847,7 +858,7 @@ async function viewService(categoryName, service) {
         }),
         h('span', { class: 'choice__body' }, h('strong', {}, v.label),
           h('span', { class: 'small muted' }, [p.days !== null && daysText(p.days), p.fee !== null && `БУЛАДМИН ${eur(p.fee)}`, `държавна такса ${stateFeeText(item, v)}`].filter(Boolean).join(' · '))));
-    })));
+    }))));
 
   // Код за отстъпка: проверява се веднага; отстъпката влиза в офертата върху цената на БУЛАДМИН.
   const discountMsg = h('p', { class: 'small', 'aria-live': 'polite' });
