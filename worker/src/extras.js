@@ -54,17 +54,19 @@ function readInt(value, min, max) {
 export function createExtras(deps) {
   const {
     env, store, now, nowIso, json, readBody, requireSession, requireClient, requireOperator, requireAdmin,
-    ownRequest, addEvent, notifyClient, sendMail, requestUrl, requestDetails, failIfErrors,
+    ownRequest, addEvent, notifyClient, sendMail, requestUrl, requestDetails, failIfErrors, settings, discounts,
   } = deps;
 
-  const company = {
+  let company = {
     name: env.BULADMIN_NAME || 'БУЛАДМИН',
     eik: env.BULADMIN_EIK || '',
     address: env.BULADMIN_ADDRESS || '',
     manager: env.BULADMIN_MANAGER || '',
   };
   // Данни за превод; без IBAN клиентът вижда, че служител ще ги изпрати.
-  const bank = env.BANK_IBAN ? { iban: env.BANK_IBAN, holder: env.BANK_HOLDER || company.name, bank: env.BANK_NAME || '' } : null;
+  let bank = env.BANK_IBAN ? { iban: env.BANK_IBAN, holder: env.BANK_HOLDER || company.name, bank: env.BANK_NAME || '' } : null;
+  // Данните на БУЛАДМИН и сметката се въвеждат в портала (Настройки); обновяват се преди всяка заявка.
+  const refreshOrg = async () => { if (settings) ({ company, bank } = await settings.get()); };
   // Плащането с карта минава изцяло през доставчик; портала не вижда и не пази данни от карти.
   // Докато доставчикът не е избран и свързан, плащането с карта е изключено.
   const cardEnabled = false;
@@ -372,7 +374,8 @@ export function createExtras(deps) {
       if (!label && (l?.amount === '' || l?.amount === undefined)) return;
       if (!label) errors[`lines.${i}.label`] = 'Напишете за какво е сумата.';
       if (amountCents === null) errors[`lines.${i}.amount`] = 'Напишете сума, например 25,00.';
-      lines.push({ kind: 'line', label, amountCents });
+      // Държавни и други такси се плащат от името на клиента: без надценка и без отстъпка.
+      lines.push({ kind: l?.passThrough ? 'fee' : 'line', label, amountCents });
     });
     if (fees.length > MAX_LINES) errors.lines = `До ${MAX_LINES} реда.`;
     if (!lines.length) errors.lines = 'Добавете поне един ред с цена.';
@@ -394,6 +397,8 @@ export function createExtras(deps) {
     const record = await adminRecord(id);
     const body = await readBody(request);
     const lines = readOfferLines(body);
+    const discountLine = discounts && record.discountCode ? await discounts.offerLine(record.discountCode, lines) : null;
+    if (discountLine) lines.splice(lines.findIndex((l) => l.kind === 'delivery'), 0, discountLine);
     const validDays = readInt(body.validDays ?? 14, 1, 90);
     if (!validDays) throw new HttpError(422, 'Срокът на офертата е от 1 до 90 дни.', { validDays: 'От 1 до 90 дни.' });
     const note = clean(body.note, 2000, { multiline: true });
@@ -903,6 +908,7 @@ export function createExtras(deps) {
   }
 
   async function daily() {
+    await refreshOrg();
     const t = nowMs();
     const summary = { documents: 0, offers: 0, expired: 0, payments: 0, signatures: 0, checks: 0, errors: 0 };
     const safely = async (fn) => {
@@ -1074,7 +1080,7 @@ export function createExtras(deps) {
     for (const [method, pattern, fn] of routes) {
       if (request.method !== method) continue;
       const m = path.match(pattern);
-      if (m) return fn(request, ...m.slice(1));
+      if (m) return refreshOrg().then(() => fn(request, ...m.slice(1)));
     }
     return null;
   }

@@ -2,7 +2,12 @@ name = "buladmin-portal-api"
 main = "src/index.js"
 compatibility_date = "2025-09-01"
 workers_dev = false
-routes = [{ pattern = "portal.buladmin.eu/api/*", zone_name = "buladmin.eu" }]
+routes = [
+  { pattern = "portal.buladmin.eu/api/*", zone_name = "buladmin.eu" },
+  # Страниците на услугите с данни за търсачките и картата на сайта.
+  { pattern = "portal.buladmin.eu/uslugi/*", zone_name = "buladmin.eu" },
+  { pattern = "portal.buladmin.eu/sitemap.xml", zone_name = "buladmin.eu" },
+]
 
 # Тайните НЕ са тук. Задават се с `npx wrangler secret put <ИМЕ>`; виж docs/SETUP.md.
 [vars]

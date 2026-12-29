@@ -48,6 +48,7 @@
       { "name": "details", "label": "Описание", "kind": "multiline" },
       { "name": "formKey", "label": "Вид форма", "kind": "text" },
       { "name": "formData", "label": "Данни от формата", "kind": "multiline" },
+      { "name": "discountCode", "label": "Код за отстъпка", "kind": "text" },
       { "name": "requestStatus", "label": "Статус", "kind": "choice", "choices": ["Нова", "Уточняване", "Подготвена", "Подадена", "Проследява се", "Получена", "Отказана"], "indexed": true },
       { "name": "assignedTo", "label": "Отговорен оператор", "kind": "text", "indexed": true },
       { "name": "department", "label": "Отдел", "kind": "text", "indexed": true },
@@ -234,6 +235,11 @@
       { "name": "outcome", "label": "Какво получава клиентът", "kind": "multiline" },
       { "name": "keywords", "label": "Думи за търсене", "kind": "text" },
       { "name": "featured", "label": "Често заявявана", "kind": "choice", "choices": ["Да", "Не"] },
+      { "name": "availability", "label": "Наличност", "kind": "text" },
+      { "name": "availabilityNote", "label": "Наличност: пояснение", "kind": "text" },
+      { "name": "slug", "label": "Адрес (slug)", "kind": "text" },
+      { "name": "seoTitle", "label": "SEO заглавие", "kind": "text" },
+      { "name": "seoDescription", "label": "SEO описание", "kind": "text" },
       { "name": "serviceVersion", "label": "Версия", "kind": "text" },
       { "name": "serviceStatus", "label": "Състояние", "kind": "choice", "choices": ["Чернова", "Публикувана", "Скрита"], "indexed": true },
       { "name": "updatedBy", "label": "Променил", "kind": "text" }
@@ -461,6 +467,52 @@
       { "name": "dueAt", "label": "Срок", "kind": "date" },
       { "name": "sentAt", "label": "Изпратено", "kind": "date" },
       { "name": "channel", "label": "Канал", "kind": "choice", "choices": ["Имейл", "В портала"] }
+    ]
+  },
+  "settings": {
+    "title": "Портал - Настройки",
+    "titleLabel": "Ключ",
+    "columns": [
+      { "name": "settingValue", "label": "Стойност (JSON)", "kind": "multiline" },
+      { "name": "updatedAt", "label": "Обновена", "kind": "date" },
+      { "name": "updatedBy", "label": "Променил", "kind": "text" }
+    ]
+  },
+  "categories": {
+    "title": "Портал - Категории услуги",
+    "titleLabel": "ID категория",
+    "columns": [
+      { "name": "createdAt", "label": "Създадена", "kind": "date" },
+      { "name": "updatedAt", "label": "Обновена", "kind": "date" },
+      { "name": "categoryName", "label": "Наименование", "kind": "text" },
+      { "name": "originalName", "label": "Наименование в основния каталог", "kind": "text" },
+      { "name": "description", "label": "Описание", "kind": "multiline" },
+      { "name": "icon", "label": "Икона", "kind": "text" },
+      { "name": "sortOrder", "label": "Подредба", "kind": "text" },
+      { "name": "slug", "label": "Адрес (slug)", "kind": "text" },
+      { "name": "seoTitle", "label": "SEO заглавие", "kind": "text" },
+      { "name": "seoDescription", "label": "SEO описание", "kind": "text" },
+      { "name": "categoryStatus", "label": "Състояние", "kind": "choice", "choices": ["Видима", "Скрита"] },
+      { "name": "updatedBy", "label": "Променил", "kind": "text" }
+    ]
+  },
+  "discounts": {
+    "title": "Портал - Кодове за отстъпка",
+    "titleLabel": "ID код",
+    "columns": [
+      { "name": "createdAt", "label": "Създаден", "kind": "date" },
+      { "name": "updatedAt", "label": "Обновен", "kind": "date" },
+      { "name": "code", "label": "Код", "kind": "text", "indexed": true },
+      { "name": "discountKind", "label": "Вид", "kind": "choice", "choices": ["Процент", "Сума"] },
+      { "name": "discountValue", "label": "Стойност (процент или евроценти)", "kind": "text" },
+      { "name": "validFrom", "label": "Валиден от", "kind": "date" },
+      { "name": "validUntil", "label": "Валиден до", "kind": "date" },
+      { "name": "maxUses", "label": "Най-много използвания", "kind": "text" },
+      { "name": "usedCount", "label": "Използван", "kind": "text" },
+      { "name": "services", "label": "Само за услугите (JSON)", "kind": "multiline" },
+      { "name": "discountStatus", "label": "Състояние", "kind": "choice", "choices": ["Активен", "Спрян"] },
+      { "name": "note", "label": "Бележка", "kind": "text" },
+      { "name": "updatedBy", "label": "Променил", "kind": "text" }
     ]
   }
 }

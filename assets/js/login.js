@@ -1,4 +1,4 @@
-import { api } from './core.js?v=c8f67d3d20';
+import { api } from './core.js?v=8066128085';
 
 // Влиза се само през общия вход id.buladmin.eu. Страницата се показва само при грешка;
 // във всички други случаи човекът отива направо там, а влезлият в id минава без въпрос.
@@ -21,7 +21,7 @@ function show() {
 
 async function init() {
   const me = await api('/me');
-  if (me.authenticated) return location.replace(me.operator ? '/admin.html' : me.client ? '/account.html' : '/register.html');
+  if (me.authenticated) return location.replace(me.operator ? '/admin.html' : me.client ? '/' : '/register.html');
   if (error) return show();
   location.replace(START);
 }

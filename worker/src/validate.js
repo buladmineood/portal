@@ -160,7 +160,9 @@ function normalizePercent(value) {
 }
 
 function validateFormField(field, raw, today) {
-  const value = clean(typeof raw === 'string' ? raw : '', field.max || 200);
+  const value = field.kind === 'longtext'
+    ? clean(typeof raw === 'string' ? raw : '', field.max || 2000, { multiline: true })
+    : clean(typeof raw === 'string' ? raw : '', field.max || 200);
   if (!value) return { value, error: field.required ? 'Попълнете полето.' : null };
   switch (field.kind) {
     case 'email':
@@ -169,6 +171,14 @@ function validateFormField(field, raw, today) {
       return { value, error: isValidEgnOrLnch(value) ? null : 'Въведете валидно ЕГН или ЛНЧ от 10 цифри.' };
     case 'eik':
       return { value, error: isValidEik(value) ? null : 'Този ЕИК/БУЛСТАТ не е валиден. Проверете цифрите.' };
+    case 'day': {
+      const ok = /^\d{4}-\d{2}-\d{2}$/.test(value) && new Date(`${value}T00:00:00Z`).toISOString().startsWith(value) && value >= '1900-01-01' && value <= '2100-12-31';
+      return { value, error: ok ? null : 'Въведете валидна дата.' };
+    }
+    case 'phone':
+      return { value, error: /^\+?[\d\s()-]{6,20}$/.test(value) ? null : 'Въведете телефон, например +359 888 123 456.' };
+    case 'number':
+      return { value: value.replace(',', '.'), error: /^-?\d{1,12}([.,]\d{1,4})?$/.test(value) ? null : 'Въведете число.' };
     case 'date':
       return { value, error: isPastDate(value, today) ? null : 'Въведете валидна дата, която не е в бъдещето.' };
     case 'amount': {

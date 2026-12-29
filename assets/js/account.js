@@ -3,11 +3,11 @@ import {
   fillField, icon, identityFields, isShown, registerLookup, thread, TRACK, uploadFile,
   loginLabel, markClean, mount, mountShell, pageHead, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill, timeAgo,
   toast, tracker,
-} from './core.js?v=c8f67d3d20';
+} from './core.js?v=8066128085';
 import {
   pickFromVault, viewCompanies, viewCompany, viewDocuments, viewInvite,
-} from './moi.js?v=c8f67d3d20';
-import { clientCards, eur } from './request-extras.js?v=c8f67d3d20';
+} from './moi.js?v=8066128085';
+import { clientCards, eur } from './request-extras.js?v=8066128085';
 
 let main;
 let shell;
@@ -147,8 +147,13 @@ function declarationEditor(definition, client, data) {
           h('option', { value: '' }, '– Изберете –'),
           f.options.map((o) => h('option', { value: o, selected: row[f.name] === o }, o))));
     }
-    const types = { email: 'email', date: 'date' };
-    const inputmode = { egn: 'numeric', eik: 'numeric', amount: 'decimal', percent: 'decimal' }[f.kind];
+    if (f.kind === 'longtext') {
+      return h('div', { class: `${wrap} full` },
+        h('label', { for: id }, label),
+        h('textarea', { id, name, rows: 4, maxlength: f.max || 2000, placeholder: f.placeholder || null, oninput: (e) => { row[f.name] = e.target.value; } }, row[f.name] || ''));
+    }
+    const types = { email: 'email', date: 'date', day: 'date', phone: 'tel' };
+    const inputmode = { egn: 'numeric', eik: 'numeric', amount: 'decimal', percent: 'decimal', number: 'decimal', phone: 'tel' }[f.kind];
     const input = h('input', {
       id, name, type: types[f.kind] || 'text', value: row[f.name] || '', inputmode,
       maxlength: { egn: 10, eik: 13, currency: 3 }[f.kind] || f.max || 200,
@@ -251,8 +256,28 @@ let draft = null;
 
 const isGuest = () => !state.client;
 const enc = encodeURIComponent;
-const serviceHref = (category, service) => `#/new/${enc(category)}/${enc(service)}`;
-const detailsHref = (category, service) => `#/usluga/${enc(category)}/${enc(service)}`;
+const serviceHash = (category, service) => `#/new/${enc(category)}/${enc(service)}`;
+const serviceHref = (category, service) => `/${serviceHash(category, service)}`;
+const catOf = (name) => state.meta.catalog.find((x) => x.name === name);
+const catLabel = (name) => catOf(name)?.label || name;
+const catIcon = (name) => catOf(name)?.icon || CATEGORY_ICONS[name] || 'doc';
+// Адресът на услугата за търсачките: /uslugi/<категория>/<услуга>. Без него остава старият с #.
+const detailsHref = (category, service) => {
+  const c = catOf(category);
+  const slug = state.meta.serviceInfo?.[service]?.slug;
+  return c?.slug && slug ? `/uslugi/${c.slug}/${slug}` : `/#/usluga/${enc(category)}/${enc(service)}`;
+};
+const categoryHref = (category) => (catOf(category)?.slug ? `/uslugi/${catOf(category).slug}` : `/#/?cat=${enc(category)}`);
+// Категория и услуга от адрес /uslugi/... (страниците за търсачките).
+function fromPath() {
+  const m = location.pathname.match(/^\/uslugi\/([a-z0-9-]+)(?:\/([a-z0-9-]+))?\/?$/);
+  if (!m) return null;
+  const c = state.meta.catalog.find((x) => x.slug === m[1]);
+  if (!c) return { missing: true };
+  if (!m[2]) return { category: c.name };
+  const name = c.services.find((n) => state.meta.serviceInfo?.[n]?.slug === m[2]);
+  return name ? { category: c.name, service: name } : { missing: true };
+}
 const loginHref = (next) => `/api/auth/buladmin/start?next=${enc(next)}`;
 
 function favorites() {
@@ -270,7 +295,7 @@ function readCatalogQuery() {
   const query = new URLSearchParams(location.hash.split('?')[1] || '');
   catalogView = {
     q: query.get('q') || '',
-    category: query.get('cat') || '',
+    category: query.get('cat') || fromPath()?.category || '',
     sort: SORTS[query.get('sort')] ? query.get('sort') : 'recommended',
     filters: (query.get('f') || '').split(',').filter((x) => FILTERS[x]),
   };
@@ -282,6 +307,13 @@ function writeCatalogQuery() {
   if (catalogView.sort !== 'recommended') query.set('sort', catalogView.sort);
   if (catalogView.filters.length) query.set('f', catalogView.filters.join(','));
   const text = query.toString();
+  // На страница на категория адресът остава, докато изборът е само тази категория.
+  const pathCategory = fromPath()?.category;
+  if (pathCategory) {
+    if (text === new URLSearchParams({ cat: pathCategory }).toString()) return;
+    history.replaceState(null, '', catalogView.category && text === new URLSearchParams({ cat: catalogView.category }).toString() ? categoryHref(catalogView.category) : `/#/${text ? `?${text}` : ''}`);
+    return;
+  }
   history.replaceState(null, '', `${location.pathname}#/${text ? `?${text}` : ''}`);
 }
 
@@ -312,14 +344,18 @@ function serviceItem(category, name, applicant) {
   const { forms = {}, serviceForms = {} } = state.meta;
   const types = info?.personTypes || (category.companyOnly ? ['Юридическо лице'] : BOTH);
   const available = !applicant || (types.includes(applicant.personType) && (!category.companyOnly || !!applicant.companyName));
-  return { name, category, info, types, available, definition: forms[serviceForms[name]] || null };
+  const availability = info?.availability || '';
+  return {
+    name, category, info, types, available: available && !availability, eligible: available, availability,
+    definition: info?.form || forms[serviceForms[name]] || null,
+  };
 }
 
 function catalogFor(applicant) {
   return state.meta.catalog.map((category) => ({
     name: category.name,
     category,
-    services: category.services.map((name) => serviceItem(category, name, applicant)),
+    services: category.services.map((name) => serviceItem(category, name, applicant)).filter((s) => s.availability !== 'Не се предлага'),
   })).filter((group) => group.services.length);
 }
 
@@ -405,7 +441,7 @@ const CATEGORY_TEXT = {
 function serviceText(item) {
   if (item.info?.description) return item.info.description;
   if (item.definition) return 'Попълвате данните по официалния образец онлайн, а ние проверяваме и подаваме.';
-  return CATEGORY_TEXT[item.category.name] || 'Опишете накратко какво е нужно. Ние подготвяме и подаваме документите.';
+  return item.category.description || CATEGORY_TEXT[item.category.name] || 'Опишете накратко какво е нужно. Ние подготвяме и подаваме документите.';
 }
 function formLabel(item) {
   if (item.definition) return `Онлайн формуляр · ${item.definition.sections.length} ${item.definition.sections.length === 1 ? 'раздел' : 'раздела'}`;
@@ -413,11 +449,11 @@ function formLabel(item) {
   return 'Кратко описание';
 }
 const hasForm = (item) => !!item.definition || !!item.info?.fields?.length;
-const onlyFor = (item) => (item.types.includes('Юридическо лице') ? 'Само за фирми' : 'Само за физически лица');
+const onlyFor = (item) => (item.availability === 'Временно спряна' ? 'Временно не се предлага' : item.availability ? 'Не се предлага' : item.types.includes('Юридическо лице') ? 'Само за фирми' : 'Само за физически лица');
 
 // Прозорец при „Заявете“ без вход. Входът е общият, след него човекът се връща на услугата.
 function askLogin(item) {
-  const next = serviceHref(item.category.name, item.name);
+  const next = serviceHash(item.category.name, item.name);
   const close = () => {
     dialog.close();
     dialog.remove();
@@ -464,11 +500,12 @@ function favButton(item, onChange) {
 
 const serviceCard = (item, rerender) => h('article', { class: `service-card ${item.available ? '' : 'is-unavailable'}` },
   h('div', { class: 'service-card__top' },
-    h('span', { class: 'service-card__icon' }, icon(CATEGORY_ICONS[item.category.name] || 'doc', 22)),
-    h('span', { class: 'eyebrow' }, item.category.name),
+    h('span', { class: 'service-card__icon' }, icon(catIcon(item.category.name), 22)),
+    h('span', { class: 'eyebrow' }, catLabel(item.category.name)),
     favButton(item, rerender)),
   h('h3', {}, h('a', { class: 'service-card__link', href: detailsHref(item.category.name, item.name) }, item.name)),
-  item.info?.featured && h('span', { class: 'flag' }, 'Често заявявана'),
+  item.availability === 'Временно спряна' ? h('span', { class: 'flag flag--paused' }, 'Временно не се предлага')
+    : item.info?.featured && h('span', { class: 'flag' }, 'Често заявявана'),
   h('p', { class: 'service-card__text' }, serviceText(item)),
   h('dl', { class: 'service-card__prices' },
     h('div', {}, h('dt', {}, 'БУЛАДМИН'), h('dd', {}, feeText(item))),
@@ -479,7 +516,7 @@ const serviceCard = (item, rerender) => h('article', { class: `service-card ${it
     h('a', { class: 'link-strong', href: detailsHref(item.category.name, item.name) }, 'Подробности'),
     orderButton(item)));
 
-const matches = (item, q) => !q || norm([item.name, item.category.name, item.info?.description, item.info?.outcome, item.info?.keywords, ...(item.info?.checklist || [])].join(' ')).includes(q);
+const matches = (item, q) => !q || norm([item.name, item.category.name, item.category.label, item.info?.description, item.info?.outcome, item.info?.keywords, ...(item.info?.checklist || [])].join(' ')).includes(q);
 
 function applyFilters(list) {
   const fav = favorites();
@@ -499,6 +536,11 @@ function sortItems(list) {
   }
   return list.sort((a, b) => Number(b.available) - Number(a.available) || Number(!!b.info?.featured) - Number(!!a.info?.featured));
 }
+// Подредбата на категориите идва от сървъра (поле order); описанието и иконата се задават в „Категории“.
+function categoryIntro(name) {
+  const c = catOf(name);
+  return c?.description || CATEGORY_TEXT[name] || '';
+}
 
 async function viewCatalog() {
   loading();
@@ -513,6 +555,7 @@ async function viewCatalog() {
 
   const grid = h('div', { class: 'service-grid' });
   const heading = h('h2', {});
+  const intro = h('p', { class: 'muted catalog__intro', hidden: true });
   const count = h('span', { class: 'small muted', role: 'status' });
   const cats = h('ul', { class: 'cat-list' });
   const filterBar = h('div', { class: 'chips', role: 'group', 'aria-label': 'Филтри' });
@@ -537,7 +580,9 @@ async function viewCatalog() {
     const pool = catalogView.category ? all.filter((s) => s.category.name === catalogView.category) : all;
     const found = sortItems(applyFilters(pool.filter((s) => matches(s, q))));
     const plain = !q && !catalogView.category && !catalogView.filters.length;
-    heading.textContent = q ? `Резултати за „${catalogView.q.trim()}“` : catalogView.category || 'Всички услуги';
+    heading.textContent = q ? `Резултати за „${catalogView.q.trim()}“` : catalogView.category ? catLabel(catalogView.category) : 'Всички услуги';
+    intro.textContent = !q && catalogView.category ? categoryIntro(catalogView.category) : '';
+    intro.hidden = !intro.textContent;
     const unavailable = applicant ? found.filter((s) => !s.available).length : 0;
     count.textContent = `${found.length} ${found.length === 1 ? 'услуга' : 'услуги'}${unavailable ? ` · ${unavailable} не са за ${applicant.personType === 'Юридическо лице' ? 'фирми' : 'физически лица'}` : ''}`;
     grid.replaceChildren(...(found.length
@@ -554,14 +599,15 @@ async function viewCatalog() {
             render();
           },
         }, 'Изчистете търсенето и филтрите'))]));
-    cats.replaceChildren(...[{ name: '', label: 'Всички услуги', n: all.length }, ...groups.map((g) => ({ name: g.name, label: g.name, n: g.services.length }))].map((x) =>
-      h('li', {}, h('button', {
-        type: 'button', class: 'cat-list__item', 'aria-pressed': String(catalogView.category === x.name),
-        onclick: () => {
+    cats.replaceChildren(...[{ name: '', label: 'Всички услуги', n: all.length }, ...groups.map((g) => ({ name: g.name, label: catLabel(g.name), n: g.services.length }))].map((x) =>
+      h('li', {}, h('a', {
+        class: 'cat-list__item', href: x.name ? categoryHref(x.name) : '/', 'aria-current': catalogView.category === x.name ? 'true' : null,
+        onclick: (event) => {
+          event.preventDefault();
           catalogView.category = x.name;
           render();
         },
-      }, h('span', {}, x.label), h('span', { class: 'cat-list__count' }, String(x.n))))));
+      }, h('span', { class: 'cat-list__icon', 'aria-hidden': 'true' }, icon(x.name ? catIcon(x.name) : 'grid', 16)), h('span', { class: 'cat-list__name' }, x.label), h('span', { class: 'cat-list__count' }, String(x.n))))));
     const favCount = favorites().size;
     filterBar.replaceChildren(...Object.entries(FILTERS).filter(([key]) => key !== 'favorites' || favCount || catalogView.filters.includes('favorites')).map(([key, label]) =>
       h('button', {
@@ -575,13 +621,13 @@ async function viewCatalog() {
       recent.length > 0 && h('section', { class: 'strip', 'aria-labelledby': 'recent-title' },
         h('h2', { id: 'recent-title', class: 'strip__title' }, 'Заявявали сте'),
         h('ul', { class: 'strip__list' }, recent.map((s) => h('li', { class: 'mini-card' },
-          h('span', { class: 'mini-card__icon' }, icon(CATEGORY_ICONS[s.category.name] || 'doc', 20)),
+          h('span', { class: 'mini-card__icon' }, icon(catIcon(s.category.name), 20)),
           h('a', { class: 'mini-card__title', href: detailsHref(s.category.name, s.name) }, s.name),
           orderButton(s, { label: 'Заявете отново' }))))),
       featured.length > 0 && h('section', { class: 'strip', 'aria-labelledby': 'featured-title' },
         h('h2', { id: 'featured-title', class: 'strip__title' }, 'Често заявявани'),
         h('ul', { class: 'strip__list' }, featured.map((s) => h('li', { class: 'mini-card' },
-          h('span', { class: 'mini-card__icon' }, icon(CATEGORY_ICONS[s.category.name] || 'doc', 20)),
+          h('span', { class: 'mini-card__icon' }, icon(catIcon(s.category.name), 20)),
           h('a', { class: 'mini-card__title', href: detailsHref(s.category.name, s.name) }, s.name),
           h('span', { class: 'small muted' }, `${feeText(s)} · държавна такса ${stateFeeText(s)}`))))),
     ] : []).filter(Boolean));
@@ -622,7 +668,7 @@ async function viewCatalog() {
   } else {
     pills = h('p', { class: 'guest-note' }, icon('user', 18),
       h('span', {}, 'Разглеждате без вход. За да заявите услуга, ще влезете с профила си в БУЛАДМИН. '),
-      h('a', { class: 'link-strong', href: '/' }, 'Вход'));
+      h('a', { class: 'link-strong', href: loginHref(location.hash || '') }, 'Вход'));
   }
 
   screen(
@@ -639,6 +685,7 @@ async function viewCatalog() {
       h('section', { class: 'catalog__main' },
         extras,
         h('div', { class: 'catalog__head' }, heading, count),
+        intro,
         h('div', { class: 'catalog__tools' }, filterBar,
           h('div', { class: 'catalog__sort' }, h('label', { for: 'f-sort', class: 'small muted' }, 'Подредба'), sortSelect)),
         grid,
@@ -656,17 +703,25 @@ async function viewServiceDetails(categoryName, name) {
   const item = findItem(categoryName, name, applicant);
   if (!item) {
     toast('Тази услуга вече не се предлага.', 'error');
-    location.replace('#/');
+    location.replace('/');
+    return;
+  }
+  if (item.availability === 'Не се предлага') {
+    page(h('div', { class: 'empty' },
+      h('span', { class: 'empty__icon' }, icon('alert', 26)),
+      h('h1', { class: 'display display--page' }, name),
+      h('p', { class: 'muted' }, `Услугата вече не се предлага.${item.info?.availabilityNote ? ` ${item.info.availabilityNote}` : ''}`),
+      h('a', { class: 'btn', href: categoryHref(categoryName) }, `Към „${catLabel(categoryName)}“`)));
     return;
   }
   const info = item.info || {};
   const related = state.meta.catalog.find((x) => x.name === categoryName).services.filter((x) => x !== name)
-    .slice(0, 4).map((x) => findItem(categoryName, x, applicant));
+    .map((x) => findItem(categoryName, x, applicant)).filter((x) => x && x.availability !== 'Не се предлага').slice(0, 4);
   const copy = h('button', {
     class: 'btn btn--ghost btn--small', type: 'button',
     onclick: async () => {
       try {
-        await navigator.clipboard.writeText(`${location.origin}/uslugi.html${detailsHref(categoryName, name)}`);
+        await navigator.clipboard.writeText(`${location.origin}${detailsHref(categoryName, name)}`);
         toast('Връзката е копирана.');
       } catch {
         toast('Не успяхме да копираме връзката.', 'error');
@@ -675,16 +730,17 @@ async function viewServiceDetails(categoryName, name) {
   }, icon('copy', 16), 'Копирайте връзката');
 
   page(
-    h('nav', { class: 'crumbs', 'aria-label': 'Път' }, h('a', { href: '#/' }, 'Услуги'), h('span', { 'aria-hidden': 'true' }, ' / '),
-      h('a', { href: `#/?cat=${enc(categoryName)}` }, categoryName)),
+    h('nav', { class: 'crumbs', 'aria-label': 'Път' }, h('a', { href: '/' }, 'Услуги'), h('span', { 'aria-hidden': 'true' }, ' / '),
+      h('a', { href: categoryHref(categoryName) }, catLabel(categoryName))),
     h('header', { class: 'title-block title-block--row' },
       h('div', { class: 'title-block__text' },
-        h('p', { class: 'eyebrow' }, categoryName),
+        h('p', { class: 'eyebrow' }, catLabel(categoryName)),
         h('h1', { class: 'display display--page' }, name),
         h('p', { class: 'hero__lead' }, serviceText(item))),
       h('div', { class: 'row' }, favButton(item), copy)),
     h('div', { class: 'with-aside' },
       h('div', { class: 'main-stack' },
+        item.availability && h('div', { class: 'alert alert--warn', role: 'status' }, h('strong', {}, 'Временно не приемаме заявки за тази услуга. '), info.availabilityNote || 'Пишете ни, ако е спешно.'),
         info.outcome && h('section', { class: 'panel panel--small' }, h('h2', {}, 'Какво получавате'), h('p', {}, info.outcome)),
         h('section', { class: 'panel stack' },
           h('div', { class: 'panel__head' }, h('h2', {}, 'Цена и срок'),
@@ -699,7 +755,7 @@ async function viewServiceDetails(categoryName, name) {
             h('li', {}, 'Преглеждаме данните и Ви пишем в портала, ако нещо липсва.'),
             h('li', {}, 'Получавате оферта с точната цена и държавната такса и плащате по банков път.'),
             h('li', {}, 'Подаваме документите и следим докрай. Готовия документ получавате в портала или с куриер.'))),
-        related.length > 0 && h('section', { class: 'stack-tight' }, h('h2', { class: 'strip__title' }, `Още в „${categoryName}“`),
+        related.length > 0 && h('section', { class: 'stack-tight' }, h('h2', { class: 'strip__title' }, `Още в „${catLabel(categoryName)}“`),
           h('div', { class: 'service-grid service-grid--compact' }, related.map((s) => serviceCard(s))))),
       h('aside', { class: 'aside-stack' },
         h('section', { class: 'navy-card' },
@@ -712,7 +768,7 @@ async function viewServiceDetails(categoryName, name) {
             h('dt', {}, 'Държавна такса'), h('dd', {}, stateFeeText(item))),
           h('div', { class: 'navy-card__action' }, item.available
             ? orderButton(item, { large: true })
-            : h('p', { class: 'small' }, item.types.includes('Юридическо лице') ? 'Изберете фирма от „Моите фирми“ в каталога или влезте с фирмен профил.' : 'Услугата е за физически лица.')),
+            : h('p', { class: 'small' }, item.availability ? (info.availabilityNote || 'Временно не приемаме заявки.') : item.types.includes('Юридическо лице') ? 'Изберете фирма от „Моите фирми“ в каталога или влезте с фирмен профил.' : 'Услугата е за физически лица.')),
           isGuest() && h('p', { class: 'navy-card__note' }, 'Ще Ви помолим да влезете с профила си в БУЛАДМИН.')),
         h('section', { class: 'panel panel--tint panel--small' }, h('h2', {}, 'Имате въпрос?'),
           h('p', { class: 'muted' }, 'Пишете ни на ', h('a', { href: 'mailto:call@buladmin.eu' }, 'call@buladmin.eu'), ' или ', h('a', { href: 'https://booking.buladmin.eu/' }, 'запазете час'), '.')))),
@@ -743,13 +799,14 @@ async function viewService(categoryName, service) {
   const companies = await usableCompanies();
   const c = state.client;
   const item = findItem(categoryName, service, null);
-  if (!item) {
-    location.replace('#/');
+  if (!item || item.availability) {
+    if (item) toast(item.availability === 'Временно спряна' ? 'Услугата временно не се предлага.' : 'Услугата вече не се предлага.', 'error');
+    location.replace(item ? detailsHref(categoryName, service) : '/');
     return;
   }
   const { category, info, definition } = item;
   if (draft?.service !== service) {
-    draft = { category, service, details: '', identityNumber: '', form: null, peopleInformed: false, fields: {}, companyId: applyFor, variant: '' };
+    draft = { category, service, details: '', identityNumber: '', form: null, peopleInformed: false, fields: {}, companyId: applyFor, variant: '', discount: null };
   }
   const variants = info?.variants || [];
   if (variants.length && !variants.some((v) => v.label === draft.variant)) draft.variant = variants[0].label;
@@ -767,7 +824,8 @@ async function viewService(categoryName, service) {
       ['Вариант', draft.variant],
       ['БУЛАДМИН', feeText(item, chosenVariant())],
       ['Държавна такса', stateFeeText(item, chosenVariant())],
-      ['Общо', p.total !== null ? `${eur(p.total)} ориентировъчно` : ''],
+      ['Отстъпка', draft.discount ? `${draft.discount.code}: ${draft.discount.label}` : ''],
+      ['Общо', p.total !== null ? `${eur(p.total)} ориентировъчно${draft.discount ? ', преди отстъпката' : ''}` : ''],
       ['Срок', p.days !== null ? `${daysText(p.days)} в институцията` : ''],
     ];
   };
@@ -791,6 +849,30 @@ async function viewService(categoryName, service) {
           h('span', { class: 'small muted' }, [p.days !== null && daysText(p.days), p.fee !== null && `БУЛАДМИН ${eur(p.fee)}`, `държавна такса ${stateFeeText(item, v)}`].filter(Boolean).join(' · '))));
     })));
 
+  // Код за отстъпка: проверява се веднага; отстъпката влиза в офертата върху цената на БУЛАДМИН.
+  const discountMsg = h('p', { class: 'small', 'aria-live': 'polite' });
+  const discountInput = h('input', { id: 'f-discountCode', name: 'discountCode', value: draft.discount?.code || '', maxlength: 30, autocomplete: 'off', style: 'text-transform:uppercase' });
+  const checkDiscount = async () => {
+    const code = discountInput.value.trim();
+    if (!code) { draft.discount = null; discountMsg.textContent = ''; paintAside(); return; }
+    try {
+      draft.discount = await api('/discounts/check', { method: 'POST', body: { code, service } });
+      discountMsg.className = 'small discount-ok';
+      discountMsg.textContent = `Кодът важи: ${draft.discount.label}.`;
+    } catch (err) {
+      draft.discount = null;
+      discountMsg.className = 'small field__error';
+      discountMsg.textContent = err.message;
+    }
+    paintAside();
+  };
+  const discountField = h('div', { class: 'field full discount-field' },
+    h('label', { for: 'f-discountCode' }, 'Код за отстъпка', h('span', { class: 'field__hint' }, ' (ако имате)')),
+    h('div', { class: 'row discount-field__row' }, discountInput, h('button', { class: 'btn btn--ghost btn--small', type: 'button', onclick: checkDiscount }, 'Приложете')),
+    discountMsg);
+  if (draft.discount) discountMsg.textContent = `Кодът важи: ${draft.discount.label}.`;
+  const needsIdentityAny = (info ? info.requiresIdentity : category.requiresIdentity) && !hasIdentity(c);
+
   let body;
   let onSubmit;
   if (definition) {
@@ -802,6 +884,15 @@ async function viewService(categoryName, service) {
         definition.intro && h('div', { class: 'alert alert--warn' }, definition.intro),
         declarationEditor(definition, c, draft.form)),
       h('section', { class: 'panel stack' },
+        h('div', { class: 'form__grid' },
+          variantPicker,
+          needsIdentityAny && field({
+            name: 'identityNumber', wrapClass: 'full',
+            label: isCompany(c) ? 'ЕГН или ЛНЧ на представляващия' : 'ЕГН или ЛНЧ',
+            hint: 'тази услуга го изисква',
+            value: draft.identityNumber, inputmode: 'numeric', autocomplete: 'off', maxlength: 10, placeholder: '10 цифри',
+          }),
+          discountField),
         h('div', { class: 'field' },
           h('label', { for: 'f-details' }, 'Бележка към БУЛАДМИН', h('span', { class: 'field__hint' }, ' (по желание)')),
           h('textarea', { id: 'f-details', name: 'details', maxlength: 4000, value: draft.details, oninput: (e) => { draft.details = e.target.value; } })),
@@ -811,8 +902,11 @@ async function viewService(categoryName, service) {
             h('a', { href: '/privacy.html#declarations', target: '_blank' }, 'Политика за лични данни')))),
         h('p', { class: 'small muted' }, 'След като подготвим документите, ще Ви ги изпратим през портала за проверка и подпис.')),
     ];
-    onSubmit = () => ({
+    onSubmit = (values) => ({
       serviceCategory: category.name, service, details: draft.details, form: draft.form, peopleInformed: draft.peopleInformed,
+      ...(variants.length ? { variant: draft.variant } : {}),
+      ...(values.identityNumber ? { identityNumber: values.identityNumber } : {}),
+      ...(values.discountCode ? { discountCode: values.discountCode } : {}),
     });
   } else {
     const needsIdentity = (info ? info.requiresIdentity : category.requiresIdentity) && !hasIdentity(c);
@@ -858,7 +952,8 @@ async function viewService(categoryName, service) {
             h('label', { for: 'f-details' }, customFields.length ? 'Бележка към БУЛАДМИН' : 'Какво трябва да се свърши?',
               customFields.length ? h('span', { class: 'field__hint' }, ' (по желание)') : h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')),
             h('textarea', { id: 'f-details', name: 'details', maxlength: 4000, value: draft.details, placeholder: 'Например: нужна ми е актуална скица на апартамент в София.' }),
-            h('p', { class: 'small muted' }, 'Не пишете ЕГН или данни за здраве в описанието.')))),
+            h('p', { class: 'small muted' }, 'Не пишете ЕГН или данни за здраве в описанието.')),
+          discountField)),
     ];
     onSubmit = (values) => {
       draft.details = values.details;
@@ -872,6 +967,7 @@ async function viewService(categoryName, service) {
       out.service = service;
       if (variants.length) out.variant = draft.variant;
       if (info?.fields?.length) out.fields = fields;
+      if (!out.discountCode) delete out.discountCode;
       return out;
     };
   }
@@ -906,7 +1002,7 @@ async function viewService(categoryName, service) {
     .concat('Подаваме в институцията и следим докрай. Всичко виждате тук.');
   page(
     h('a', { class: 'back', href: detailsHref(category.name, service) }, icon('back', 16), 'Към описанието на услугата'),
-    h('header', { class: 'title-block' }, h('p', { class: 'eyebrow' }, category.name), h('h1', { class: 'display display--page' }, service)),
+    h('header', { class: 'title-block' }, h('p', { class: 'eyebrow' }, catLabel(category.name)), h('h1', { class: 'display display--page' }, service)),
     stepBar(1),
     h('div', { class: 'with-aside' },
       form,
@@ -1133,8 +1229,8 @@ async function viewRequest(id) {
       h('div', { class: 'main-stack' },
         cards.main,
         documentsSection(id, documents, files),
-        r.form && state.meta.forms?.[r.formKey]
-          ? h('details', { class: 'panel' }, h('summary', { class: 'panel__summary' }, 'Данни в декларацията'), formView(state.meta.forms[r.formKey], r.form))
+        r.form && (r.formDefinition || state.meta.forms?.[r.formKey])
+          ? h('details', { class: 'panel' }, h('summary', { class: 'panel__summary' }, 'Данни във формуляра'), formView(r.formDefinition || state.meta.forms[r.formKey], r.form))
           : r.details && h('section', { class: 'panel panel--small' }, h('h2', {}, 'Какво поискахте'), h('p', { class: 'pre' }, r.details)),
         h('section', { class: 'panel stack', 'aria-labelledby': 'history-title' },
           h('div', { class: 'panel__head panel__head--row' },
@@ -1275,7 +1371,12 @@ async function route() {
     if (m) await viewRequest(m[1]);
     else if ((m2 = hash.match(/^\/new\/([^/?]+)\/([^/?]+)$/))) await viewService(decodeURIComponent(m2[1]), decodeURIComponent(m2[2]));
     else if ((m2 = hash.match(/^\/usluga\/([^/?]+)\/([^/?]+)$/))) await viewServiceDetails(decodeURIComponent(m2[1]), decodeURIComponent(m2[2]));
-    else if (isGuest() && !/^\/(\?.*)?$/.test(hash)) location.replace('/');
+    else if (/^\/(\?.*)?$/.test(hash) && fromPath()?.service) await viewServiceDetails(fromPath().category, fromPath().service);
+    else if (/^\/(\?.*)?$/.test(hash) && fromPath()?.missing) {
+      page(h('div', { class: 'empty' }, h('span', { class: 'empty__icon' }, icon('search', 26)), h('h1', {}, 'Няма такава услуга'),
+        h('p', { class: 'muted' }, 'Може адресът да е сменен. Потърсете услугата в каталога.'), h('a', { class: 'btn', href: '/' }, 'Към каталога')));
+    }
+    else if (isGuest() && !/^\/(\?.*)?$/.test(hash)) location.replace('/vhod.html');
     else if (hash === '/requests') await viewRequests();
     else if ((m2 = hash.match(/^\/for\/([\w-]+)$/))) {
       // Заявка за фирма от „Моите фирми“: каталогът се отваря с избрана фирма.
@@ -1290,7 +1391,7 @@ async function route() {
     else if ((m2 = hash.match(/^\/invite\/([\w-]+)$/))) viewInvite(page, m2[1]);
     else await viewCatalog();
   } catch (err) {
-    if (err.status === 401) return location.replace('/');
+    if (err.status === 401) return location.replace('/vhod.html');
     fatal(main, err);
   }
 }
@@ -1339,7 +1440,7 @@ async function initGuest(me) {
   shell = mountShell({
     layout: 'top',
     guest: true,
-    nav: () => [{ key: 'services', href: '#/', label: 'Услуги', icon: 'grid', match: /^\/(\?.*|(new|usluga)\/.*)?$/ }],
+    nav: () => [{ key: 'services', href: '/', label: 'Услуги', icon: 'grid', match: /^\/(\?.*|(new|usluga)\/.*)?$/ }],
   });
   main = shell.main;
   window.addEventListener('hashchange', () => route());
@@ -1358,14 +1459,14 @@ async function init() {
     user: clientName(me.client),
     detail: isCompany(me.client) ? 'Юридическо лице' : (me.client.personType || 'Физическо лице'),
     nav: () => [
-      { key: 'services', href: '#/', label: 'Услуги', icon: 'grid', match: /^\/(\?.*|(new|usluga)\/.*)?$/ },
-      { key: 'requests', href: '#/requests', label: 'Моите заявки', icon: 'inbox', match: /^\/(requests|r\/.*)$/ },
-      { key: 'documents', href: '#/documents', label: 'Документи', icon: 'doc', match: /^\/documents$/ },
-      { key: 'companies', href: '#/companies', label: 'Моите фирми', icon: 'building', match: /^\/(companies|invite)(\/.*)?$/ },
+      { key: 'services', href: '/', label: 'Услуги', icon: 'grid', match: /^\/(\?.*|(new|usluga)\/.*)?$/ },
+      { key: 'requests', href: '/#/requests', label: 'Моите заявки', icon: 'inbox', match: /^\/(requests|r\/.*)$/ },
+      { key: 'documents', href: '/#/documents', label: 'Документи', icon: 'doc', match: /^\/documents$/ },
+      { key: 'companies', href: '/#/companies', label: 'Моите фирми', icon: 'building', match: /^\/(companies|invite)(\/.*)?$/ },
     ],
     menu: () => [
-      { href: '#/profile', label: 'Моите данни', icon: 'user', match: /^\/profile$/ },
-      { href: '#/privacy', label: 'Лични данни', icon: 'shield', match: /^\/privacy$/ },
+      { href: '/#/profile', label: 'Моите данни', icon: 'user', match: /^\/profile$/ },
+      { href: '/#/privacy', label: 'Лични данни', icon: 'shield', match: /^\/privacy$/ },
     ],
   });
   main = shell.main;

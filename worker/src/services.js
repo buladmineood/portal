@@ -3,6 +3,21 @@
 import { HttpError } from './errors.js';
 import { parseAmount } from './blanki.js';
 import { clean } from './validate.js';
+import { FORM_KINDS, PREFILL, readFormDefinition } from './formdef.js';
+
+// Адрес за търсачките: латиница по Закона за транслитерацията, малки букви и тирета.
+const TRANSLIT = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p',
+  р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sht', ъ: 'a', ь: 'y', ю: 'yu', я: 'ya',
+};
+export function slugify(text) {
+  return String(text || '').toLowerCase().replace(/[а-яѝ]/g, (c) => TRANSLIT[c] ?? (c === 'ѝ' ? 'i' : ''))
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80).replace(/-+$/, '');
+}
+export const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+// Наличност: „Временно спряна“ се вижда, но не се заявява; „Не се предлага“ не излиза в каталога,
+// а пряката връзка към нея казва, че услугата вече не се предлага.
+export const AVAILABILITY = ['', 'Временно спряна', 'Не се предлага'];
 
 export const PERSON_TYPES = ['Физическо лице', 'Юридическо лице'];
 export const FIELD_TYPES = { text: 'Кратък текст', textarea: 'Дълъг текст', date: 'Дата', number: 'Число', select: 'Избор от списък' };
@@ -11,7 +26,7 @@ const MAX_FIELDS = 20;
 const MAX_VARIANTS = 6;
 const CACHE_MS = 60 * 1000;
 // Полета, които не се събират през конструктора: ЕГН се иска само през профила, с маскиране и запис в историята.
-const FORBIDDEN_LABEL = /(егн|лнч|единен граждански|парола|pin|пин|cvv|карта)/i;
+const FORBIDDEN_LABEL = /(егн|лнч|единен граждански|парола|pin|пин|cvv|карта)/i; // старият вид полета; ЕГН има свой вид във формуляра
 
 const parse = (text, fallback) => {
   try { return JSON.parse(text || '') ?? fallback; } catch { return fallback; }
@@ -19,13 +34,27 @@ const parse = (text, fallback) => {
 
 const cents = (v) => (v === '' || v === null || v === undefined || !/^\d+$/.test(String(v)) ? null : Number(v));
 
+// formSchema пази или стария списък от полета (масив), или формуляр със секции ({ sections }).
+function readSchema(text) {
+  const value = parse(text, []);
+  if (Array.isArray(value)) return { fields: value, form: null };
+  return value && Array.isArray(value.sections) ? { fields: [], form: value } : { fields: [], form: null };
+}
+
 export function serviceInfo(s) {
+  const schemaValue = readSchema(s.formSchema);
   return {
     description: s.description || '',
     outcome: s.outcome || '',
     personTypes: parse(s.personTypes, PERSON_TYPES),
     requiresIdentity: s.requiresIdentity === 'Да',
-    fields: parse(s.formSchema, []),
+    fields: schemaValue.fields,
+    form: schemaValue.form,
+    availability: AVAILABILITY.includes(s.availability) ? s.availability : '',
+    availabilityNote: s.availabilityNote || '',
+    slug: s.slug || '',
+    seoTitle: s.seoTitle || '',
+    seoDescription: s.seoDescription || '',
     checklist: String(s.checklist || '').split('\n').map((l) => l.trim()).filter(Boolean),
     feeCents: cents(s.defaultFeeCents),
     stateFeeCents: cents(s.stateFeeCents),
@@ -106,7 +135,10 @@ export function validateFields(fields, answers) {
 }
 
 export function createServices(deps) {
-  const { store, now, nowIso, json, readBody, requireSession, requireOperator, requireAdmin, failIfErrors, baseCatalog, baseInfo: defaults = {} } = deps;
+  const {
+    store, now, nowIso, json, readBody, requireSession, requireOperator, requireAdmin, failIfErrors, baseCatalog, baseInfo: defaults = {},
+    baseForms = {}, serviceForms = {}, presets = {}, categories: categoryStore,
+  } = deps;
   let cache = null;
 
   async function catalog() {
@@ -118,7 +150,8 @@ export function createServices(deps) {
       // Без таблицата (или при грешка в нея) клиентите пак виждат основния каталог.
       console.error('services unavailable', err.message);
     }
-    const value = mergeCatalog(baseCatalog, rows, defaults);
+    const categoryRows = categoryStore ? await categoryStore.rows() : [];
+    const value = decorate(mergeCatalog(baseCatalog, rows, defaults), categoryRows);
     cache = { at: now().getTime(), value };
     return value;
   }
@@ -127,6 +160,40 @@ export function createServices(deps) {
     id: s.id, serviceName: s.serviceName, serviceCategory: s.serviceCategory, serviceStatus: s.serviceStatus,
     serviceVersion: Number(s.serviceVersion || 1), updatedAt: s.updatedAt, updatedBy: s.updatedBy, ...serviceInfo(s),
   });
+
+  // Категориите от таблицата „Категории“ дават описание, икона, подредба и адрес; скритата изчезва с услугите си.
+  // Името на категорията не се сменя (по него се проверяват заявките), а се показва label.
+  function decorate({ catalog: list, info }, categoryRows) {
+    const byName = new Map(categoryRows.map((c) => [c.originalName || c.categoryName, c]));
+    const out = [];
+    list.forEach((c, i) => {
+      const row = byName.get(c.name);
+      if (row?.categoryStatus === 'Скрита') return;
+      out.push({
+        ...c,
+        label: row?.categoryName || c.name,
+        description: row?.description || c.description || '',
+        icon: row?.icon || '',
+        slug: row?.slug || slugify(c.name),
+        seoTitle: row?.seoTitle || '',
+        seoDescription: row?.seoDescription || '',
+        order: row?.sortOrder !== undefined && row?.sortOrder !== '' ? Number(row.sortOrder) : 100 + i,
+      });
+    });
+    // Нови категории без услуги не се показват; с услуги идват от mergeCatalog.
+    out.sort((a, b) => a.order - b.order);
+    for (const c of out) {
+      const used = new Set();
+      for (const name of c.services) {
+        const entry = info[name] || (info[name] = baseInfo({}, c));
+        let slug = entry.slug || slugify(name);
+        while (used.has(slug)) slug = `${slug}-2`;
+        used.add(slug);
+        entry.slug = slug;
+      }
+    }
+    return { catalog: out, info };
+  }
 
   function readService(body, current = {}) {
     const errors = {};
@@ -192,7 +259,28 @@ export function createServices(deps) {
       if (n !== '' && !(Number.isInteger(n) && n >= 0 && n <= 365)) errors.legalDays = 'От 0 до 365 дни.';
       fields.legalDays = n === '' ? '' : String(n);
     }
-    if (body.fields !== undefined) {
+    if (body.availability !== undefined) {
+      if (!AVAILABILITY.includes(body.availability)) errors.availability = 'Изберете наличност.';
+      fields.availability = AVAILABILITY.includes(body.availability) ? body.availability : '';
+    }
+    if (body.availabilityNote !== undefined) fields.availabilityNote = clean(body.availabilityNote, 250);
+    if (body.slug !== undefined) {
+      const slug = clean(body.slug, 80).toLowerCase();
+      if (slug && !SLUG.test(slug)) errors.slug = 'Само малки латински букви, цифри и тирета, например skitsa-na-imot.';
+      fields.slug = slug;
+    }
+    if (body.seoTitle !== undefined) fields.seoTitle = clean(body.seoTitle, 120);
+    if (body.seoDescription !== undefined) fields.seoDescription = clean(body.seoDescription, 320);
+    if (body.form !== undefined) {
+      if (body.form === null) fields.formSchema = '[]';
+      else {
+        const { definition, errors: formErrors } = readFormDefinition(body.form, fields.serviceName);
+        Object.assign(errors, formErrors);
+        fields.formSchema = JSON.stringify(definition);
+        if (fields.formSchema.length > 60000) errors.form = 'Формулярът е твърде голям.';
+      }
+    }
+    if (body.fields !== undefined && body.form === undefined) {
       const list = Array.isArray(body.fields) ? body.fields.slice(0, MAX_FIELDS + 1) : [];
       if (list.length > MAX_FIELDS) errors.fields = `До ${MAX_FIELDS} полета.`;
       const out = list.slice(0, MAX_FIELDS).map((f, i) => {
@@ -216,8 +304,11 @@ export function createServices(deps) {
     return json({
       services: rows.map(publicService).sort((a, b) => a.serviceCategory.localeCompare(b.serviceCategory, 'bg') || a.serviceName.localeCompare(b.serviceName, 'bg')),
       categories: baseCatalog.map((c) => c.name),
-      builtIn: baseCatalog.flatMap((c) => c.services.map((name) => ({ category: c.name, name, info: baseInfo(defaults[name], c) }))),
+      builtIn: baseCatalog.flatMap((c) => c.services.map((name) => ({
+        category: c.name, name, info: baseInfo(defaults[name], c), form: baseForms[serviceForms[name]] || null, slug: slugify(name),
+      }))),
       personTypes: PERSON_TYPES, fieldTypes: FIELD_TYPES, statuses: STATUSES,
+      formKinds: FORM_KINDS, prefill: PREFILL, presets, availability: AVAILABILITY,
     });
   }
 
@@ -248,13 +339,25 @@ export function createServices(deps) {
     return json({ service: publicService({ ...s, ...patch }) });
   }
 
+  // Изтриване на запис от конструктора. За основна услуга това я връща към вида от основния каталог.
+  async function remove(request, id) {
+    requireAdmin(await requireSession(request));
+    const [s] = await store.find('services', 'id', id);
+    if (!s) throw new HttpError(404, 'Услугата не е намерена.');
+    await store.remove('services', id);
+    cache = null;
+    return json({ ok: true, builtIn: baseCatalog.some((c) => c.services.includes(s.serviceName)) });
+  }
+
   const routes = [
+    ['DELETE', /^\/api\/admin\/services\/([\w-]{1,60})$/, remove],
     ['GET', /^\/api\/admin\/services$/, list],
     ['POST', /^\/api\/admin\/services$/, create],
     ['PATCH', /^\/api\/admin\/services\/([\w-]{1,60})$/, update],
   ];
   return {
     catalog,
+    clearCache: () => { cache = null; },
     route(request, path) {
       for (const [method, pattern, fn] of routes) {
         if (request.method !== method) continue;

@@ -1,5 +1,5 @@
 import {
-  CATALOG, CONSENT_VERSION, FORMS, MAX_FORM_CHARS, PRIVACY_RIGHTS, PRIVACY_STATUSES, SERVICE_FORMS, STATUSES,
+  CATALOG, CONSENT_VERSION, FORM_PRESETS, FORMS, MAX_FORM_CHARS, PRIVACY_RIGHTS, PRIVACY_STATUSES, SERVICE_FORMS, STATUSES,
   BASE_INFO,
 } from './catalog.js';
 import {
@@ -10,6 +10,10 @@ import { HttpError } from './errors.js';
 import { createCompanies } from './companies.js';
 import { createExtras } from './extras.js';
 import { createServices, validateFields } from './services.js';
+import { createSettings } from './settings.js';
+import { createCategories } from './categories.js';
+import { createDiscounts, normalizeCode } from './discounts.js';
+import { createSeo } from './seo.js';
 import { createVault } from './vault.js';
 import {
   ALLOWED_LABEL, cleanFileName, contentDisposition, detectFileType, MAX_FILE_BYTES, MAX_FILES_PER_DOCUMENT,
@@ -87,6 +91,15 @@ const formatDay = (iso) => DAY_FORMAT.format(new Date(iso));
 const shownValue = (key, value) => (SENSITIVE_FIELDS.includes(key) ? maskEgn(value) : value ?? '');
 // Данните от декларация се пазят като JSON в колоната formData. Навън излизат разчетени и с ЕГН, скрито до 2 цифри.
 function readForm(r) {
+  // Формуляр от конструктора: определението се пази заедно с данните, за да се чете и след промяна на услугата.
+  if (r.formKey === 'custom') {
+    try {
+      const { definition, data } = JSON.parse(r.formData || '{}');
+      return definition?.sections ? { definition, data } : null;
+    } catch {
+      return null;
+    }
+  }
   const definition = FORMS[r.formKey];
   if (!definition || !r.formData) return null;
   try {
@@ -98,7 +111,10 @@ function readForm(r) {
 function withMaskedForm(r) {
   const { formData, ...rest } = r;
   const form = readForm(r);
-  return form ? { ...rest, form: maskFormData(form.definition, form.data) } : rest;
+  if (!form) return rest;
+  const out = { ...rest, form: maskFormData(form.definition, form.data) };
+  if (r.formKey === 'custom') out.formDefinition = form.definition;
+  return out;
 }
 function publicRequest(r) {
   const { assignedTo, ...rest } = withMaskedForm(r);
@@ -139,7 +155,7 @@ function publicEvent(e) {
 const byNewest = (field) => (a, b) => String(b[field]).localeCompare(String(a[field]));
 const byOldest = (field) => (a, b) => String(a[field]).localeCompare(String(b[field]));
 
-export function createApp({ env, store, fetchImpl = (...args) => fetch(...args), now = () => new Date(), lookup }) {
+export function createApp({ env, store, fetchImpl = (...args) => fetch(...args), now = () => new Date(), lookup, fetchShell }) {
   const nowIso = () => now().toISOString().replace(/\.\d+Z$/, 'Z');
   const mailEnabled = env.MAIL_ENABLED === 'true';
 
@@ -281,7 +297,7 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     const clearFlow = cookieHeader(FLOW_COOKIE, '', 0);
     const flow = await verifyToken(readCookie(request, FLOW_COOKIE), env.SESSION_SECRET, now().getTime());
     // Тихият вход не е поискан от човека, затова не показва грешка, а продължава към обикновения вход.
-    const failed = (reason = 'login') => redirect(flow?.silent ? '/?sso=none' : `/?error=${reason}`, [clearFlow]);
+    const failed = (reason = 'login') => redirect(flow?.silent ? '/vhod.html?sso=none' : `/vhod.html?error=${reason}`, [clearFlow]);
     const state = url.searchParams.get('state');
     const code = url.searchParams.get('code');
     if (!flow || flow.provider !== provider || !code || !safeEqual(state, flow.state)) return failed();
@@ -317,7 +333,7 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       client = old;
     }
     const next = safeNext(flow.next);
-    const target = client ? `/account.html${next}` : `/register.html${next ? `?next=${encodeURIComponent(next)}` : ''}`;
+    const target = client ? `/${next}` : `/register.html${next ? `?next=${encodeURIComponent(next)}` : ''}`;
     return redirect(target, [clearFlow, await sessionCookie(identity)]);
   }
 
@@ -1295,6 +1311,11 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     if (custom && !custom.personTypes.includes(applicant.personType)) {
       throw new HttpError(422, `Тази услуга е само за ${custom.personTypes.join(' и ').toLowerCase()}.`);
     }
+    if (custom?.availability) {
+      throw new HttpError(422, custom.availability === 'Временно спряна'
+        ? `Услугата временно не се предлага.${custom.availabilityNote ? ` ${custom.availabilityNote}` : ''}`
+        : 'Услугата вече не се предлага.');
+    }
     let customLines = [];
     // Избран вариант (например обикновена или бърза поръчка).
     let variantLine = '';
@@ -1313,17 +1334,18 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       throw new HttpError(422, 'Тази услуга е само за юридически лица.');
     }
     // Услугите с форма (декларациите) събират данните по полета; описанието там е само бележка.
-    const formKey = category?.services.includes(service) ? SERVICE_FORMS[service] || '' : '';
+    const formKey = category?.services.includes(service) ? (custom?.form ? 'custom' : SERVICE_FORMS[service] || '') : '';
+    const definition = formKey === 'custom' ? custom.form : FORMS[formKey];
     let formData = '';
     if (formKey) {
-      const { data, errors: formErrors } = validateForm(FORMS[formKey], body.form, now().toISOString().slice(0, 10));
+      const { data, errors: formErrors } = validateForm(definition, body.form, now().toISOString().slice(0, 10));
       Object.assign(errors, formErrors);
-      if (FORMS[formKey].thirdParties && body.peopleInformed !== true) errors.peopleInformed = 'Потвърдете, че лицата в заявката са информирани.';
+      if (definition.thirdParties && body.peopleInformed !== true) errors.peopleInformed = 'Потвърдете, че лицата в заявката са информирани.';
       // Фирмените декларации се подават от името на дружеството в профила или на избраната фирма.
       if (category.companyOnly) data.company = { companyName: applicant.companyName, eik: applicant.eik, ...data.company };
-      formData = JSON.stringify(data);
+      formData = JSON.stringify(formKey === 'custom' ? { definition, data } : data);
       if (formData.length > MAX_FORM_CHARS) errors.form = 'Данните са твърде много за една заявка. Разделете ги или ни пишете.';
-      details = formSummary(FORMS[formKey], data, details);
+      details = formSummary(definition, data, details);
     } else if (customLines.length) {
       details = [...customLines, ...(details ? ['', `Бележка от клиента: ${details}`] : [])].join('\n').slice(0, 6000);
     } else if (details.length < 10) {
@@ -1337,6 +1359,18 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     if (needsIdentity && !isValidEgnOrLnch(identityNumber)) {
       errors.identityNumber = 'Тази услуга изисква валидно ЕГН или ЛНЧ от 10 цифри.';
     }
+    // Код за отстъпка: проверява се сега, прилага се в офертата върху цената на БУЛАДМИН.
+    let discount = null;
+    const discountCode = normalizeCode(body.discountCode);
+    if (discountCode) {
+      try {
+        discount = await discounts.check(discountCode, service);
+      } catch (err) {
+        if (!err.fields) throw err;
+        Object.assign(errors, err.fields);
+      }
+    }
+    if (discount) details = `${details}\nКод за отстъпка: ${discount.code}`.slice(0, 6000);
     failIfErrors(errors);
 
     const own = await store.find('requests', 'clientId', client.id);
@@ -1361,12 +1395,14 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       details,
       formKey,
       formData,
+      discountCode: discount ? discount.code : '',
       requestStatus: 'Нова',
       assignedTo: '',
       department: await departmentForCategory(serviceCategory),
       ...(companyId ? { companyId } : {}),
     };
     await store.create('requests', record);
+    if (discount) await discounts.use(discount);
     await addEvent({
       requestId: record.id,
       actorType: 'Клиент',
@@ -1591,9 +1627,11 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     return json({ ok: true }, 201);
   }
 
+  const discounts = createDiscounts({ store, now, nowIso, json, readBody, requireSession, requireAdmin, requireOperator, requireClient, failIfErrors });
+  const settings = createSettings({ env, store, now, nowIso, json, readBody, requireSession, requireAdmin, requireOperator, failIfErrors });
   const extras = createExtras({
     env, store, now, nowIso, json, readBody, requireSession, requireClient, requireOperator, requireAdmin,
-    ownRequest, addEvent, notifyClient, sendMail, requestUrl, requestDetails, failIfErrors,
+    ownRequest, addEvent, notifyClient, sendMail, requestUrl, requestDetails, failIfErrors, settings, discounts,
   });
   const vault = createVault({
     env, store, now, nowIso, json, readBody, readUpload, requireSession, requireClient, ownRequest, notifyClient,
@@ -1602,9 +1640,14 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     env, store, now, nowIso, json, readBody, requireSession, requireClient, sendMail, displayName,
     lookup: lookup || ((eik) => lookupEik(eik, { fetchImpl, now, fresh: true })),
   });
+  const categories = createCategories({ store, now, nowIso, json, readBody, requireSession, requireOperator, requireAdmin, failIfErrors, baseCatalog: CATALOG });
   const services = createServices({
     store, now, nowIso, json, readBody, requireSession, requireOperator, requireAdmin, failIfErrors, baseCatalog: CATALOG, baseInfo: BASE_INFO,
+    baseForms: FORMS, serviceForms: SERVICE_FORMS, presets: FORM_PRESETS, categories,
   });
+  categories.setOnChange(services.clearCache);
+  // Началната страница от GitHub Pages е шаблонът на страниците за търсачките.
+  const seo = createSeo({ env, services, now, fetchShell: fetchShell || (() => fetchImpl(`${env.PORTAL_ORIGIN}/index.html`).then((r) => r.text())) });
 
   // --- Маршрутизиране ---
 
@@ -1612,7 +1655,7 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     const { pathname: path } = url;
     const method = request.method;
     let m;
-    const extra = extras.route(request, path) || vault.route(request, path) || companies.route(request, path) || services.route(request, path);
+    const extra = seo.route(request, path) || extras.route(request, path) || vault.route(request, path) || companies.route(request, path) || services.route(request, path) || settings.route(request, path) || categories.route(request, path) || discounts.route(request, path);
     if (extra) return extra;
 
     if (method === 'GET' && path === '/api/meta') {
@@ -1690,7 +1733,7 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       // Браузър, отворил адреса директно (например след вход), вижда страница, а не суров отговор.
       if (request.method === 'GET' && (request.headers.get('accept') || '').includes('text/html')) {
         const status = known ? err.status : 500;
-        const pages = { 401: '/', 403: '/403.html', 404: '/404.html' };
+        const pages = { 401: '/vhod.html', 403: '/403.html', 404: '/404.html' };
         return redirect(pages[status] || '/500.html');
       }
       if (known) return json({ error: { message: err.message, fields: err.fields } }, err.status);

@@ -276,7 +276,7 @@ test('оператор: покана само от администратор, �
   assert.equal((await call(app, 'GET', '/api/admin/overview', { cookie })).status, 200);
   assert.equal((await call(app, 'PATCH', '/api/admin/operators/new%40bulmail.eu', { as: 'op', body: { isActive: 'Не' } })).status, 200);
   assert.equal((await call(app, 'GET', '/api/admin/overview', { cookie })).status, 401);
-  assert.equal((await idLogin(store, env, { email: 'new@bulmail.eu' })).headers.get('location'), '/?error=inactive');
+  assert.equal((await idLogin(store, env, { email: 'new@bulmail.eu' })).headers.get('location'), '/vhod.html?error=inactive');
 });
 
 test('старите начини за вход ги няма', async () => {
@@ -556,7 +556,7 @@ test('браузър към адрес с грешка вижда страниц
     return [res.status, res.headers.get('location')];
   })();
   assert.deepEqual(await html(app, '/api/няма'), [302, '/404.html']);
-  assert.deepEqual(await html(app, '/api/requests'), [302, '/']);
+  assert.deepEqual(await html(app, '/api/requests'), [302, '/vhod.html']);
   assert.deepEqual(await html(app, '/api/admin/overview', 'alice'), [302, '/403.html']);
   assert.deepEqual(await html(broken, '/api/requests', 'alice'), [302, '/500.html']);
   const asJson = await call(app, 'GET', '/api/няма');

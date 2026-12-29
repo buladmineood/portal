@@ -3,10 +3,11 @@ import {
   field, identityFields,
   loginLabel, markClean, markDirty, mount, mountShell, pageHead, thread, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill,
   timeAgo, toast, uploadFile,
-} from './core.js?v=c8f67d3d20';
+} from './core.js?v=8066128085';
 import {
   dashboardExtras, replyPicker, requestPanels, viewReplies, viewServices, viewTemplates,
-} from './admin-extras.js?v=c8f67d3d20';
+} from './admin-extras.js?v=8066128085';
+import { orgSettingsCard, viewCategories, viewDiscounts } from './admin-catalog.js?v=8066128085';
 
 let shell;
 let main;
@@ -473,7 +474,7 @@ async function viewRequest(id) {
     await viewRequest(id);
     window.scrollTo(0, y);
   };
-  const panels = extras ? requestPanels(id, extras, reload, { info: meta?.serviceInfo?.[r.service], details: r.details }) : { main: [], side: [] };
+  const panels = extras ? requestPanels(id, extras, reload, { info: meta?.serviceInfo?.[r.service], details: r.details, discountCode: r.discountCode }) : { main: [], side: [] };
 
   const save = async (patch, message) => {
     try {
@@ -582,7 +583,7 @@ async function viewRequest(id) {
           progress(r.requestStatus),
           h('h2', { class: 'card__title' }, 'Описание от клиента'),
           h('p', { class: 'pre' }, r.details)),
-        r.form && meta.forms?.[r.formKey] && declarationCard(id, meta.forms[r.formKey], r.form),
+        r.form && (r.formDefinition || meta.forms?.[r.formKey]) && declarationCard(id, r.formDefinition || meta.forms[r.formKey], r.form),
         panels.main,
         operatorDocuments(id, detail.documents || [], detail.files || []),
         outgoingDocuments(id, detail.files || []),
@@ -1202,6 +1203,7 @@ const checkedCategories = (form) => [...form.querySelectorAll('input[name=catego
 function viewSettings() {
   const taken = (category, except) => data.departments.find((d) => d.id !== except && d.isActive === 'Да' && d.categories.includes(category));
   const uncovered = meta.catalog.filter((c) => !taken(c.name)).map((c) => c.name);
+  const orgBox = h('div', { class: 'stack' }, h('p', { class: 'small muted' }, 'Зареждаме данните на БУЛАДМИН…'));
 
   const card = (d) => h('article', { class: `card stack-tight ${d.isActive === 'Да' ? '' : 'card--muted'}` },
     h('div', { class: 'card__head card__head--plain' },
@@ -1240,7 +1242,7 @@ function viewSettings() {
       }, d.isActive === 'Да' ? 'Деактивирайте' : 'Активирайте')));
 
   page(
-    pageHead('Настройки', 'Отдели и насочване на заявките.',
+    pageHead('Настройки', 'Отдели, насочване на заявките, данните на БУЛАДМИН и банковата сметка.',
       h('button', {
         class: 'btn', type: 'button',
         onclick: async () => {
@@ -1259,7 +1261,9 @@ function viewSettings() {
     data.departments.length
       ? h('div', { class: 'grid-2' }, data.departments.map(card))
       : emptyState('building', 'Още няма отдели', 'Създайте отдели, за да насочвате заявките автоматично и да разпределяте операторите.'),
+    orgBox,
   );
+  orgSettingsCard({ isAdmin: isAdmin() }).then((card) => orgBox.replaceChildren(card)).catch((err) => orgBox.replaceChildren(h('div', { class: 'alert alert--error' }, err.message)));
 }
 
 function viewOperators() {
@@ -1398,10 +1402,12 @@ async function route() {
     else if (path === '/templates') await viewTemplates(page, { isAdmin: isAdmin() });
     else if (path === '/replies') await viewReplies(page, { isAdmin: isAdmin() });
     else if (path === '/services') await viewServices(page, { isAdmin: isAdmin() });
+    else if (path === '/categories') await viewCategories(page, { isAdmin: isAdmin() });
+    else if (path === '/discounts') await viewDiscounts(page, { isAdmin: isAdmin() });
     else if (path === '/me') viewMe();
     else viewDashboard();
   } catch (err) {
-    if (err.status === 401) return location.replace('/');
+    if (err.status === 401) return location.replace('/vhod.html');
     fatal(main, err);
   }
 }
@@ -1453,7 +1459,7 @@ async function liveTick() {
 
 async function init() {
   me = await api('/me');
-  if (!me.authenticated) return location.replace('/');
+  if (!me.authenticated) return location.replace('/vhod.html');
   if (!me.operator) {
     const denied = mount({ tag: 'Оператори', user: me.identity.email });
     denied.append(h('div', { class: 'wrap wrap--narrow section stack' },
@@ -1474,6 +1480,8 @@ async function init() {
       { key: 'registers', href: '#/registers', label: 'Регистри', icon: 'search', match: /^\/registers$/ },
       { key: 'changes', href: '#/changes', label: 'Промени', icon: 'check', match: /^\/changes$/ },
       { key: 'services', href: '#/services', label: 'Услуги', icon: 'briefcase', match: /^\/services$/ },
+      { key: 'categories', href: '#/categories', label: 'Категории', icon: 'grid', match: /^\/categories$/ },
+      { key: 'discounts', href: '#/discounts', label: 'Отстъпки', icon: 'tag', match: /^\/discounts$/ },
       { key: 'templates', href: '#/templates', label: 'Бланки', icon: 'doc', match: /^\/templates$/ },
       { key: 'replies', href: '#/replies', label: 'Готови отговори', icon: 'send', match: /^\/replies$/ },
       ...(isAdmin() ? [
@@ -1489,7 +1497,7 @@ async function init() {
   window.addEventListener('hashchange', () => route());
   await route();
   lastOverview = JSON.stringify(data);
-  startLive({ intervalMs: LIVE_INTERVAL_MS, tick: liveTick, onOnline: shell.setOnline, loginUrl: '/' });
+  startLive({ intervalMs: LIVE_INTERVAL_MS, tick: liveTick, onOnline: shell.setOnline, loginUrl: '/vhod.html' });
 }
 
 init().catch((err) => fatal(mount({ tag: 'Оператори' }), err));

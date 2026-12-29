@@ -51,7 +51,7 @@ test('клиент отпреди общия вход си получава да
   for (const fields of [{}, { identity: 'microsoft:t:1', provider: 'microsoft' }, { identity: 'local:A-1', provider: 'local' }]) {
     const s = setup({ clients: [klient(fields)] });
     const { res } = await login(s);
-    assert.equal(res.headers.get('location'), '/account.html');
+    assert.equal(res.headers.get('location'), '/');
     assert.equal(s.store.tables.clients[0].buladminId, 'buladmin:P-1');
     assert.equal((await myClient(s, res)).id, 'C-1');
     // Следващия път се познава по номера на профила, дори имейлът да е сменен.
@@ -71,7 +71,7 @@ test('недоказан или друг имейл не отваря чужди
 test('клиент, вече свързан с друг профил, или два със същия имейл: порталът спира', async () => {
   for (const clients of [[klient({ buladminId: 'buladmin:P-9' })], [klient(), klient({ id: 'C-2', identity: 'microsoft:t:1' })]]) {
     const { res } = await login(setup({ clients }));
-    assert.equal(res.headers.get('location'), '/?error=exists');
+    assert.equal(res.headers.get('location'), '/vhod.html?error=exists');
     assert.equal(sessionOf(res), undefined);
   }
 });
@@ -88,14 +88,14 @@ test('оператор влиза в администрацията, а спря
   const s = setup({}, { email: 'Op@example.com' });
   assert.equal((await login(s)).res.headers.get('location'), '/admin.html');
   s.store.tables.operators[0].isActive = 'Не';
-  assert.equal((await login(s)).res.headers.get('location'), '/?error=inactive');
+  assert.equal((await login(s)).res.headers.get('location'), '/vhod.html?error=inactive');
   assert.equal((await login(setup({}, { email: 'op@example.com', email_verified: false }))).res.headers.get('location'), '/register.html');
 });
 
 test('потвърждение от друг издател, за друга услуга или изтекло се отказва', async () => {
   for (const bad of [{ iss: 'https://evil.test' }, { aud: 'cloud' }, { exp: 1 }, { nonce: 'друг' }]) {
     const { res } = await login(setup({}, bad));
-    assert.equal(res.headers.get('location'), '/?error=login');
+    assert.equal(res.headers.get('location'), '/vhod.html?error=login');
     assert.equal(sessionOf(res), undefined);
   }
 });
@@ -107,7 +107,7 @@ test('тихият вход отваря познатия клиент, а но�
   assert.equal(nov.res.headers.get('location'), '/register.html');
   s.store.tables.clients.push({ id: 'C-1', identity: 'buladmin:P-1', provider: 'buladmin' });
   const { res } = await login(s, '?silent=1');
-  assert.equal(res.headers.get('location'), '/account.html');
+  assert.equal(res.headers.get('location'), '/');
   assert.ok(sessionOf(res));
 });
 
@@ -116,7 +116,7 @@ test('тих вход без сесия в id се връща към форма�
   const start = await app(new Request(`${ORIGIN}/api/auth/buladmin/start?silent=1`));
   const state = new URL(start.headers.get('location')).searchParams.get('state');
   const res = await app(new Request(`${ORIGIN}/api/auth/buladmin/callback?error=login_required&state=${state}`, { headers: { cookie: first(start) } }));
-  assert.equal(res.headers.get('location'), '/?sso=none');
+  assert.equal(res.headers.get('location'), '/vhod.html?sso=none');
   assert.equal(sessionOf(res), undefined);
 });
 
@@ -126,8 +126,8 @@ test('след вход от каталога клиентът се връща �
   const s = setup();
   assert.equal((await login(s, `?next=${encodeURIComponent(next)}`)).res.headers.get('location'), `/register.html?next=${encodeURIComponent(next)}`);
   const known = setup({ clients: [klient({})] });
-  assert.equal((await login(known, `?next=${encodeURIComponent(next)}`)).res.headers.get('location'), `/account.html${next}`);
+  assert.equal((await login(known, `?next=${encodeURIComponent(next)}`)).res.headers.get('location'), `/${next}`);
   for (const bad of ['https://zlo.example/', '//zlo.example', '#/requests', '#/new/<script>', 'javascript:alert(1)']) {
-    assert.equal((await login(setup({ clients: [klient({})] }), `?next=${encodeURIComponent(bad)}`)).res.headers.get('location'), '/account.html');
+    assert.equal((await login(setup({ clients: [klient({})] }), `?next=${encodeURIComponent(bad)}`)).res.headers.get('location'), '/');
   }
 });
