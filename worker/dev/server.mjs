@@ -100,7 +100,7 @@ createServer(async (req_, res) => {
     const token = await signToken(user, env.SESSION_SECRET, 3600);
     // next=/admin.html#/r/... отваря направо определен екран (удобно за снимки на екрана).
     const next = url.searchParams.get('next');
-    const location = next && /^\/[^/\\]/.test(next) ? next : destinations[as];
+    const location = next && /^\/[^/\\]/.test(next) ? encodeURI(next) : destinations[as];
     res.writeHead(302, { location, 'set-cookie': `${SESSION_COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax` });
     return res.end();
   }

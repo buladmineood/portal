@@ -2,7 +2,7 @@
 // Отделно: страниците „Бланки“ и „Готови отговори“ и допълненията към таблото.
 import {
   api, confirmDialog, emptyState, formatDate, formatTime, formDialog, h, icon, pageHead, showError, showFieldErrors, timeAgo, toast,
-} from './core.js?v=789b87c9f1';
+} from './core.js?v=ed135d9db3';
 
 const enc = encodeURIComponent;
 export const eur = (cents) => `${(Number(cents || 0) / 100).toLocaleString('bg-BG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;

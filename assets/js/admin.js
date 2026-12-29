@@ -1,12 +1,12 @@
 import {
   api, canRefreshNow, confirmDialog, contactFields, copyButton, emptyState, fatal, formatDate, formatSize, formatTime, formDialog, formValues, formView, h, icon,
   field, identityFields,
-  loginLabel, markClean, markDirty, mount, mountShell, pageHead, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill,
+  loginLabel, markClean, markDirty, mount, mountShell, pageHead, thread, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill,
   timeAgo, toast, uploadFile,
-} from './core.js?v=789b87c9f1';
+} from './core.js?v=ed135d9db3';
 import {
   dashboardExtras, replyPicker, requestPanels, viewReplies, viewServices, viewTemplates,
-} from './admin-extras.js?v=789b87c9f1';
+} from './admin-extras.js?v=ed135d9db3';
 
 let shell;
 let main;
@@ -263,11 +263,6 @@ function viewRequests(query) {
     results,
   );
   render();
-}
-
-function eventLine(e) {
-  if (e.fromStatus || e.toStatus) return `${e.action}: ${[e.fromStatus, e.toStatus].filter(Boolean).join(' → ')}`;
-  return e.action;
 }
 
 function clientCard(c) {
@@ -554,9 +549,33 @@ async function viewRequest(id) {
     }
   });
 
+  // Кореспонденцията: всичко или само съобщенията и бележките.
+  let onlyMessages = false;
+  const history = h('div', {});
+  const showHistory = () => history.replaceChildren(thread(
+    onlyMessages ? detail.events.filter((e) => e.message) : detail.events,
+    { viewer: 'operator', selfName: me.operator?.name || '' },
+  ));
+  showHistory();
+  const historyFilter = h('div', { class: 'chips', role: 'group', 'aria-label': 'Покажете' },
+    [[false, 'Всичко'], [true, 'Само съобщения']].map(([value, label]) => h('button', {
+      class: 'chip', type: 'button', 'aria-pressed': String(onlyMessages === value),
+      onclick: (event) => {
+        onlyMessages = value;
+        historyFilter.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b === event.currentTarget)));
+        showHistory();
+      },
+    }, label)));
+  const clientLabel = detail.client ? [detail.client.companyName || [detail.client.firstName, detail.client.lastName].filter(Boolean).join(' '), (detail.client.personType || '').toLocaleLowerCase('bg')].filter(Boolean).join(' · ') : r.clientName;
+
   page(
-    h('a', { class: 'back', href: '#/requests' }, icon('back', 16), 'Всички заявки'),
-    pageHead(r.service, `${r.serviceCategory} · подадена ${timeAgo(r.createdAt)}`, statusPill(r.requestStatus)),
+    h('nav', { class: 'crumbs', 'aria-label': 'Път' }, h('a', { href: '#/requests' }, 'Заявки'), h('span', { 'aria-hidden': 'true' }, ' / '), r.id),
+    h('header', { class: 'title-block title-block--row' },
+      h('div', { class: 'title-block__text' },
+        h('p', { class: 'eyebrow' }, r.serviceCategory),
+        h('h1', { class: 'display display--page' }, r.service),
+        h('p', { class: 'muted' }, [clientLabel, `подадена на ${formatDate(r.createdAt)}`, r.assignedTo && `води я ${operatorName(r.assignedTo)}`].filter(Boolean).join(' · '))),
+      h('span', { class: 'status-badge', 'data-status': r.requestStatus }, h('span', { class: 'status-badge__dot', 'aria-hidden': 'true' }), r.requestStatus)),
     h('div', { class: 'split' },
       h('div', { class: 'stack' },
         h('div', { class: 'card stack' },
@@ -567,15 +586,10 @@ async function viewRequest(id) {
         panels.main,
         operatorDocuments(id, detail.documents || [], detail.files || []),
         outgoingDocuments(id, detail.files || []),
-        h('section', { class: 'stack', 'aria-labelledby': 'history-title' },
-          h('h2', { id: 'history-title' }, 'История'),
-          h('ol', { class: 'timeline' }, detail.events.map((e) =>
-            h('li', { class: e.visibility === 'Вътрешно' ? 'is-internal' : e.actorType === 'Оператор' ? 'is-operator' : 'is-client' },
-              h('div', { class: 'timeline__head' },
-                h('span', {}, `${e.actorName} · ${eventLine(e)}`, e.visibility === 'Вътрешно' ? ' · само за оператори' : ''),
-                h('time', { datetime: e.occurredAt, title: formatTime(e.occurredAt) }, timeAgo(e.occurredAt))),
-              e.message && h('p', { class: 'timeline__msg' }, e.message))))),
-        h('div', { class: 'card' }, form)),
+        h('section', { class: 'panel stack', 'aria-labelledby': 'history-title' },
+          h('div', { class: 'panel__head panel__head--row' }, h('h2', { id: 'history-title' }, 'Кореспонденция'), historyFilter),
+          history,
+          form)),
       h('aside', { class: 'stack side-sticky' },
         h('div', { class: 'card form' },
           h('h2', { class: 'card__title' }, 'Обработка'),

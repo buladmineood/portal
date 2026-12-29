@@ -219,3 +219,17 @@ test('конструктор: услуга само за фирми се отк�
   assert.equal(res.status, 422);
   assert.match(res.data.error.message, /юридическо лице/);
 });
+
+test('конструктор: услуга само за фирми се заявява от името на фирма от „Моите фирми“', async () => {
+  const { api, store } = setup();
+  await api('POST', '/api/admin/services', { as: 'op', body: { serviceName: 'Годишен отчет', serviceCategory: 'Обслужване на фирми', personTypes: ['Юридическо лице'], serviceStatus: 'Публикувана' } });
+  await register(api, 'alice');
+  const cid = (await api('POST', '/api/companies', { as: 'alice', body: { eik: '123456786' } })).data.company.id;
+  const res = await api('POST', '/api/requests', { as: 'alice', body: { serviceCategory: 'Обслужване на фирми', service: 'Годишен отчет', details: 'Отчет за 2026 г.', companyId: cid } });
+  assert.equal(res.status, 201);
+  assert.equal(store.tables.requests[0].companyId, cid);
+  // Чужда фирма не дава това право.
+  await register(api, 'bob');
+  const denied = await api('POST', '/api/requests', { as: 'bob', body: { serviceCategory: 'Обслужване на фирми', service: 'Годишен отчет', details: 'Отчет за 2026 г.', companyId: cid } });
+  assert.equal(denied.status, 422);
+});
