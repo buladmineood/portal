@@ -190,12 +190,11 @@ export function suggestion(d) {
   }
   const needed = d.stages.find((s) => /необходими документи/i.test(s.name));
   const checklist = needed ? needed.text.split('\n').map((l) => l.replace(/^[•\-–\d.)\s]+/, '').replace(/[;,.\s]+$/, '').trim()).filter((l) => l.length > 3 && l.length <= 200).slice(0, 12) : [];
-  const converted = p.currency === 'BGN' && p.normal !== null ? ` (вписана в регистъра като ${fmtOriginal(p.normal, 'BGN')}, превърната по курс ${String(BGN_PER_EUR).replace('.', ',')})` : '';
   return {
     description: d.description.slice(0, 2000),
     stateFeeCents: free ? 0 : p.computed ? null : p.normalCents ?? null,
-    stateFeeNote: (free ? 'не се дължи държавна такса' : p.computed ? 'таксата се изчислява според случая' : `по данни от Административния регистър, услуга № ${d.number}${converted}`).slice(0, 250),
-    stateFeeSource: d.url,
+    // Пояснението и връзката се виждат от клиента: без препратки към регистъра (те са само за служителите).
+    stateFeeNote: free ? 'не се дължи държавна такса' : p.computed ? 'изчислява се според случая' : '',
     legalDays: days.normal ?? null,
     variants: variants.length > 1 ? variants : [],
     checklist,
@@ -229,11 +228,6 @@ export function diff(before, after) {
   const removed = before.documents.filter((x) => !after.documents.includes(x));
   if (added.length || removed.length) out.push({ label: 'Образци', from: removed.join('; ') || '—', to: added.join('; ') || '—' });
   return out;
-}
-
-export function publicLink(link) {
-  if (!link?.number) return null;
-  return { number: link.number, batchName: link.batchName || '', url: link.url || '', eAddress: link.eAddress || '', documents: (link.documents || []).slice(0, 12) };
 }
 
 // --- Клиент към регистъра ---

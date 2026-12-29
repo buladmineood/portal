@@ -85,7 +85,8 @@ test('ИИСДА: разчитане на отговора, превръщане
   assert.equal(s.legalDays, 7);
   assert.deepEqual(s.variants.map((v) => [v.label, v.stateFeeCents, v.days]), [['Обикновена', 1023, 7], ['Бърза', 2045, 3]]);
   assert.deepEqual(s.checklist, ['Заявление', 'Документ за самоличност – при заявяване на място']);
-  assert.match(s.stateFeeNote, /№ 360/);
+  assert.equal(s.stateFeeNote, '', 'без препратки към регистъра за клиента');
+  assert.equal(s.stateFeeSource, undefined);
   assert.equal(toCents('28.12', 'EUR'), 2812);
   assert.equal(toCents('x', 'EUR'), null);
   assert.deepEqual(termDays('30 дни'), { normal: 30 });
@@ -165,8 +166,12 @@ test('ИИСДА: търсене, администрации, свързване
   const id = created.data.service.id;
   assert.equal(created.data.service.iisdaLink.batch, '0000000587');
   const meta = (await api('GET', '/api/meta')).data;
-  assert.deepEqual(meta.serviceInfo['Скица на имот'].iisda.documents.map((d) => d.name), ['Заявление за извършване на услуги от КККР']);
-  assert.equal(meta.serviceInfo['Скица на имот'].iisda.snapshot, undefined, 'вътрешните данни не излизат');
+  // Връзката с регистъра и образците са само за служителите: каталогът и страниците за търсачките не ги показват.
+  assert.equal(meta.serviceInfo['Скица на имот'].iisda, undefined);
+  assert.doesNotMatch(JSON.stringify(meta), /iisda\.government\.bg/);
+  const page = await app(new Request(`${ORIGIN}/uslugi/kadastar/skitsa-na-imot`));
+  assert.equal(page.status, 200);
+  assert.doesNotMatch(await page.text(), /iisda|Административния регистър/i);
 
   // Нощна проверка без промяна, после с нова такса: отбелязва се и администраторите получават писмо.
   assert.equal((await app.iisdaDaily()).iisdaChanged, 0);

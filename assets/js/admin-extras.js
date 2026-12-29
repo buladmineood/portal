@@ -2,9 +2,9 @@
 // Отделно: страниците „Бланки“ и „Готови отговори“ и допълненията към таблото.
 import {
   api, confirmDialog, emptyState, formatDate, formatTime, formDialog, h, icon, pageHead, showError, showFieldErrors, timeAgo, toast,
-} from './core.js?v=9b4bf8c580';
-import { formEditor, legacyToForm } from './admin-catalog.js?v=9b4bf8c580';
-import { iisdaPanel } from './admin-iisda.js?v=9b4bf8c580';
+} from './core.js?v=1e9a7e8a1c';
+import { formEditor, legacyToForm } from './admin-catalog.js?v=1e9a7e8a1c';
+import { iisdaPanel } from './admin-iisda.js?v=1e9a7e8a1c';
 
 const enc = encodeURIComponent;
 export const eur = (cents) => `${(Number(cents || 0) / 100).toLocaleString('bg-BG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
@@ -826,8 +826,7 @@ export async function viewServices(page, { isAdmin }) {
       if (opts.description && sg.description) el.description.value = sg.description;
       if (opts.fees) {
         el.stateFee.value = sg.stateFeeCents === null ? '' : centsText(sg.stateFeeCents);
-        el.stateFeeNote.value = sg.stateFeeNote || '';
-        if (sg.stateFeeSource) el.stateFeeSource.value = sg.stateFeeSource;
+        if (sg.stateFeeNote) el.stateFeeNote.value = sg.stateFeeNote;
         const rows = [...variantRows.querySelectorAll('[data-variant]')];
         for (const v of sg.variants) {
           const row = rows.find((r) => r.querySelector('[data-k=label]').value.trim().toLocaleLowerCase('bg') === v.label.toLocaleLowerCase('bg'));
