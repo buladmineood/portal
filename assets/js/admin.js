@@ -3,7 +3,10 @@ import {
   field, identityFields,
   loginLabel, markClean, markDirty, mount, mountShell, pageHead, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill,
   timeAgo, toast, uploadFile,
-} from './core.js?v=c269f92682';
+} from './core.js?v=5b6b45222f';
+import {
+  dashboardExtras, replyPicker, requestPanels, viewReplies, viewTemplates,
+} from './admin-extras.js?v=5b6b45222f';
 
 let shell;
 let main;
@@ -107,6 +110,8 @@ function viewDashboard() {
       panel('Нови заявки', '#/requests?status=Нова', fresh, 'Няма нови заявки.'),
       panel('Моите заявки', '#/requests?owner=me', mine, 'Няма възложени на Вас активни заявки.')),
   );
+  const target = main.querySelector('.page');
+  dashboardExtras(kpi).then((el) => { if (el && target.isConnected) target.append(el); });
 }
 
 // --- Заявки ---
@@ -292,6 +297,7 @@ async function askForDocuments(requestId) {
     const row = h('div', { class: 'doc-ask' },
       h('input', { type: 'text', name: 'docTitle', maxlength: 150, value: title, placeholder: 'Документ, например Нотариален акт', 'aria-label': 'Документ' }),
       h('input', { type: 'text', name: 'note', maxlength: 1000, placeholder: 'Указания (по желание)', 'aria-label': 'Указания' }),
+      h('input', { type: 'date', name: 'dueAt', min: new Date(Date.now() + 864e5).toISOString().slice(0, 10), title: 'Срок (по желание)', 'aria-label': 'Срок (по желание)' }),
       h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Премахнете реда', onclick: () => row.remove() }, icon('close', 16)));
     rows.append(row);
     row.querySelector('input').focus();
@@ -310,6 +316,7 @@ async function askForDocuments(requestId) {
       const items = [...form.querySelectorAll('.doc-ask')].map((row) => ({
         docTitle: row.querySelector('[name=docTitle]').value.trim(),
         note: row.querySelector('[name=note]').value.trim(),
+        dueAt: row.querySelector('[name=dueAt]').value,
       })).filter((item) => item.docTitle);
       return api(`/admin/requests/${encodeURIComponent(requestId)}/documents`, { method: 'POST', body: { items } });
     },
@@ -463,8 +470,15 @@ function operatorDocuments(requestId, documents, files) {
 async function viewRequest(id) {
   loading();
   const url = `/admin/requests/${encodeURIComponent(id)}`;
-  const detail = await api(url);
+  const [detail, extras] = await Promise.all([api(url), api(`${url}/extras`).catch(() => null)]);
   const r = detail.request;
+  const reload = async () => {
+    const y = window.scrollY;
+    await refresh();
+    await viewRequest(id);
+    window.scrollTo(0, y);
+  };
+  const panels = extras ? requestPanels(id, extras, reload) : { main: [], side: [] };
 
   const save = async (patch, message) => {
     try {
@@ -521,7 +535,7 @@ async function viewRequest(id) {
         h('label', {}, h('input', { type: 'radio', name: 'audience', value: 'client', onchange: () => setAudience(true) }), h('span', {}, 'До клиента')))),
     h('div', { class: 'field' }, h('label', { for: 'f-message', class: 'sr-only' }, 'Текст'), textarea),
     msgAlert,
-    h('div', { class: 'composer__actions' }, h('span', { class: 'small muted' }, 'Ctrl + Enter за изпращане'), send));
+    h('div', { class: 'composer__actions' }, h('span', { class: 'row-tight' }, replyPicker(textarea, extras?.replies), h('span', { class: 'small muted' }, 'Ctrl + Enter за изпращане')), send));
   textarea.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) form.requestSubmit();
   });
@@ -550,6 +564,7 @@ async function viewRequest(id) {
           h('h2', { class: 'card__title' }, 'Описание от клиента'),
           h('p', { class: 'pre' }, r.details)),
         r.form && meta.forms?.[r.formKey] && declarationCard(id, meta.forms[r.formKey], r.form),
+        panels.main,
         operatorDocuments(id, detail.documents || [], detail.files || []),
         outgoingDocuments(id, detail.files || []),
         h('section', { class: 'stack', 'aria-labelledby': 'history-title' },
@@ -570,6 +585,7 @@ async function viewRequest(id) {
           departmentPicker && h('div', { class: 'field' }, h('label', { for: 'f-department' }, 'Отдел'), departmentPicker),
           h('div', { class: 'field' }, h('label', { for: 'f-assigned' }, 'Отговорен оператор'), assigned),
           h('p', { class: 'small muted row-tight' }, `№ ${r.id}`, copyButton(r.id, 'Копирайте номера'))),
+        panels.side,
         h('div', { class: 'card' }, h('h2', { class: 'card__title' }, 'Клиент'), clientCard(detail.client)))),
   );
 }
@@ -1365,6 +1381,8 @@ async function route() {
     else if (path === '/privacy' && data.privacy) viewPrivacyRequests();
     else if (path === '/operators' && data.team) viewOperators();
     else if (path === '/settings' && data.team) viewSettings();
+    else if (path === '/templates') await viewTemplates(page, { isAdmin: isAdmin() });
+    else if (path === '/replies') await viewReplies(page, { isAdmin: isAdmin() });
     else if (path === '/me') viewMe();
     else viewDashboard();
   } catch (err) {
@@ -1413,7 +1431,7 @@ async function liveTick() {
   if (arrivals.length) toast(arrivals.length === 1 ? `Нова заявка: ${arrivals[0].service}` : `Нови заявки: ${arrivals.length}`);
 
   const changed = url ? detailChanged : overviewChanged;
-  if (!changed || path === '/me' || path === '/registers') return; // не изтрива въведеното и резултатите от справката
+  if (!changed || ['/me', '/registers', '/templates', '/replies'].includes(path)) return; // не изтрива въведеното и резултатите от справката
   if (canRefreshNow()) await rerender();
   else showUpdateBar(rerender);
 }
@@ -1440,6 +1458,8 @@ async function init() {
       { key: 'clients', href: '#/clients', label: 'Клиенти', icon: 'users', match: /^\/(clients|c\/.*)$/ },
       { key: 'registers', href: '#/registers', label: 'Регистри', icon: 'search', match: /^\/registers$/ },
       { key: 'changes', href: '#/changes', label: 'Промени', icon: 'check', match: /^\/changes$/ },
+      { key: 'templates', href: '#/templates', label: 'Бланки', icon: 'doc', match: /^\/templates$/ },
+      { key: 'replies', href: '#/replies', label: 'Готови отговори', icon: 'send', match: /^\/replies$/ },
       ...(isAdmin() ? [
         { key: 'privacy', href: '#/privacy', label: 'Лични данни', icon: 'shield', match: /^\/privacy$/ },
         { key: 'operators', href: '#/operators', label: 'Оператори', icon: 'team', match: /^\/operators$/ },

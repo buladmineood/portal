@@ -29,3 +29,7 @@ service = "buladmin-id"
 name = "LOGIN_LIMITER"
 namespace_id = "1001"
 simple = { limit = 20, period = 60 }
+
+# Всеки ден в 06:00 UTC (08:00 или 09:00 в София): напомняния за документи, оферти, плащания, подписи и проверки.
+[triggers]
+crons = ["0 6 * * *"]

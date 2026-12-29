@@ -23,6 +23,9 @@ const env = {
   MAIL_ACCOUNTS: 'accounts@portal.buladmin.eu',
   MAIL_NOREPLY: 'no-reply@portal.buladmin.eu',
   MAIL_DPO: 'dpo@buladmin.eu',
+  // Примерни данни за превод и за бланките; истинските се задават в wrangler.toml.
+  BANK_IBAN: 'BG80BNBG96611020345678',
+  BULADMIN_NAME: 'БУЛАДМИН ЕООД',
 };
 
 const at = (daysAgo) => new Date(Date.now() - daysAgo * 864e5).toISOString().replace(/\.\d+Z$/, 'Z');
@@ -95,7 +98,10 @@ createServer(async (req_, res) => {
     // Всеки вход като "fresh" е различен човек, за да се вижда регистрацията всеки път.
     const user = as === 'fresh' ? { ...devUsers.fresh, sub: `buladmin:new-${crypto.randomUUID()}` } : devUsers[as];
     const token = await signToken(user, env.SESSION_SECRET, 3600);
-    res.writeHead(302, { location: destinations[as], 'set-cookie': `${SESSION_COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax` });
+    // next=/admin.html#/r/... отваря направо определен екран (удобно за снимки на екрана).
+    const next = url.searchParams.get('next');
+    const location = next && /^\/[^/\\]/.test(next) ? next : destinations[as];
+    res.writeHead(302, { location, 'set-cookie': `${SESSION_COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax` });
     return res.end();
   }
   if (url.pathname.startsWith('/api/')) {

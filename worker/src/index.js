@@ -16,4 +16,9 @@ export default {
     handler ??= createApp({ env, store: new GraphStore(env) });
     return handler(request, ctx);
   },
+  // Напомнянията по график: виж [triggers] в wrangler.toml.
+  scheduled(event, env, ctx) {
+    handler ??= createApp({ env, store: new GraphStore(env) });
+    ctx.waitUntil(handler.daily().then((summary) => console.log('daily', JSON.stringify(summary))));
+  },
 };

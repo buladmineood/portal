@@ -3,7 +3,8 @@ import {
   fillField, icon, identityFields, isShown, registerLookup, uploadFile,
   loginLabel, markClean, mount, mountShell, pageHead, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill, timeAgo,
   toast, tracker,
-} from './core.js?v=c269f92682';
+} from './core.js?v=5b6b45222f';
+import { clientCards } from './request-extras.js?v=5b6b45222f';
 
 let main;
 let state;
@@ -493,6 +494,7 @@ function documentsSection(requestId, documents, files) {
           h('strong', {}, doc.docTitle),
           h('span', { class: 'pill', 'data-doc': doc.docStatus }, doc.docStatus)),
         doc.note && h('p', { class: 'small muted' }, doc.note),
+        isOpen && doc.dueAt && h('p', { class: 'small' }, icon('clock', 14), ` Срок: до ${formatDate(doc.dueAt)}`),
         doc.docStatus === 'Нужна корекция' && h('div', { class: 'alert alert--warn small' }, h('strong', {}, 'Какво да поправите: '), doc.reason),
         sent.length > 0 && h('ul', { class: 'file-list' }, sent.map((f) => fileRow(f, false))),
         isOpen && drafts.length > 0 && h('ul', { class: 'file-list file-list--draft' }, drafts.map((f) => fileRow(f, true))),
@@ -506,7 +508,17 @@ function documentsSection(requestId, documents, files) {
 
 async function viewRequest(id) {
   loading();
-  const { request: r, events, documents = [], files = [] } = await api(`/requests/${encodeURIComponent(id)}`);
+  const [{ request: r, events, documents = [], files = [] }, extras] = await Promise.all([
+    api(`/requests/${encodeURIComponent(id)}`),
+    api(`/requests/${encodeURIComponent(id)}/extras`).catch(() => null),
+  ]);
+  const reload = async () => {
+    const y = window.scrollY;
+    await viewRequest(id);
+    window.scrollTo(0, y);
+  };
+  const c = state.client;
+  const cards = extras ? clientCards(id, extras, reload, { name: clientName(c), phone: c.phone || '' }) : { main: [], side: [] };
   const alert = h('div', { 'aria-live': 'polite' });
   const send = h('button', { class: 'btn', type: 'submit' }, icon('send', 18), 'Изпратете');
   const textarea = h('textarea', { id: 'f-message', name: 'message', maxlength: 2000, placeholder: 'Напишете съобщение до БУЛАДМИН' });
@@ -538,6 +550,7 @@ async function viewRequest(id) {
         h('div', { class: 'card stack' }, tracker(r.requestStatus), h('p', { class: 'pre' }, r.details)),
         r.form && state.meta.forms?.[r.formKey] && h('details', { class: 'card' },
           h('summary', {}, 'Данни в декларацията'), formView(state.meta.forms[r.formKey], r.form)),
+        cards.main,
         receivedSection(files),
         documentsSection(id, documents, files),
         h('section', { class: 'stack', 'aria-labelledby': 'history-title' },
@@ -548,6 +561,7 @@ async function viewRequest(id) {
               e.message && h('p', { class: 'timeline__msg' }, e.message))))),
         h('div', { class: 'card' }, form)),
       h('aside', { class: 'stack side-sticky' },
+        cards.side,
         h('div', { class: 'card' },
           h('h2', { class: 'card__title' }, 'За заявката'),
           h('dl', { class: 'details details--stacked' },
