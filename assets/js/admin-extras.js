@@ -2,9 +2,9 @@
 // Отделно: страниците „Бланки“ и „Готови отговори“ и допълненията към таблото.
 import {
   api, confirmDialog, emptyState, formatDate, formatTime, formDialog, h, icon, pageHead, showError, showFieldErrors, timeAgo, toast,
-} from './core.js?v=ad280c871b';
-import { formEditor, legacyToForm } from './admin-catalog.js?v=ad280c871b';
-import { iisdaPanel } from './admin-iisda.js?v=ad280c871b';
+} from './core.js?v=29d7e9fff6';
+import { formEditor, legacyToForm } from './admin-catalog.js?v=29d7e9fff6';
+import { iisdaPanel, requesterAlert } from './admin-iisda.js?v=29d7e9fff6';
 
 const enc = encodeURIComponent;
 export const eur = (cents) => `${(Number(cents || 0) / 100).toLocaleString('bg-BG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
@@ -671,8 +671,7 @@ export async function viewServices(page, { isAdmin }) {
         isAdmin && h('button', { class: 'btn btn--small', type: 'button', onclick: () => { current = blank(); tab = 'about'; render(); } }, icon('plus', 16), 'Нова услуга')),
       importing && h('div', { class: 'alert alert--info', role: 'status' }, importing.total ? `Внасяме основните услуги в каталога: ${importing.done} от ${importing.total}…` : 'Премахваме повторените услуги…'),
       !importing && data.builtIn.length > 0 && !isAdmin && h('div', { class: 'alert alert--info', role: 'status' }, `${data.builtIn.length} основни услуги още идват от кода на портала. Ще се внесат в каталога, когато администратор отвори тази страница.`),
-      data.iisda?.requesterMissing?.length > 0 && isAdmin && h('div', { class: 'alert alert--warn', role: 'status' },
-        `За Административния регистър попълнете в „Настройки“: ${data.iisda.requesterMissing.join(', ')}. От 01.06.2027 регистърът ще отказва заявки без тях.`),
+      isAdmin && requesterAlert(data.iisda?.requesterMissing),
       list);
   };
 

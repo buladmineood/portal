@@ -1,11 +1,19 @@
 // Раздел „Адм. регистър“ в конструктора на услуги: търсене в Административния регистър (ИИСДА), избор на
 // администрацията, преглед на таксите, срока и образците и попълване на услугата с тях.
 // След запазване връзката остава и всяка нощ проверяваме за промени; откритите се приемат или пренебрегват тук.
-import { api, formatTime, h, icon, toast } from './core.js?v=ad280c871b';
+import { api, formatTime, h, icon, toast } from './core.js?v=29d7e9fff6';
 
 const enc = encodeURIComponent;
 const eur = (cents) => `${(Number(cents || 0) / 100).toLocaleString('bg-BG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
 const original = (v, cur) => (v === null || v === undefined || v === '' ? '' : `${String(v).replace('.', ',')} ${cur === 'BGN' ? 'лв.' : cur === 'EUR' ? '€' : cur}`);
+// Предупреждение за липсващите данни на БУЛАДМИН с бутон към полето в „Настройки“.
+export function requesterAlert(missing) {
+  if (!missing?.length) return null;
+  const field = missing.some((m) => m.startsWith('ЕИК')) ? 'company.eik' : missing.some((m) => m.startsWith('имейл')) ? 'company.email' : 'company.name';
+  return h('div', { class: 'alert alert--warn row row--between', role: 'status' },
+    h('span', {}, `За Административния регистър попълнете в „Настройки“: ${missing.join(', ')}. От 01.06.2027 регистърът отказва заявки без тях.`),
+    h('button', { class: 'btn btn--small', type: 'button', onclick: () => { sessionStorage.setItem('focus-field', field); location.hash = '#/settings'; } }, 'Попълнете сега'));
+}
 const external = (href, label) => h('a', { href, target: '_blank', rel: 'noopener' }, label, ' ↗');
 
 function feeRows(p) {
@@ -24,7 +32,6 @@ export function iisdaPanel({ service, isAdmin, requesterMissing = [], fill, setL
   const status = h('div', { 'aria-live': 'polite' });
   const results = h('div', { class: 'iisda-results' });
   const detail = h('div', { class: 'stack' });
-  let note = '';
 
   const say = (text, kind = 'info') => status.replaceChildren(text ? h('div', { class: `alert alert--${kind}`, role: kind === 'error' ? 'alert' : 'status' }, text) : '');
   const fail = (err) => say(err.message || 'Грешка при връзката с регистъра.', 'error');
@@ -142,12 +149,9 @@ export function iisdaPanel({ service, isAdmin, requesterMissing = [], fill, setL
     } catch (err) { fail(err); }
   }
 
-  if (requesterMissing.length) {
-    note = `Попълнете в „Настройки“ → „БУЛАДМИН и банкова сметка“: ${requesterMissing.join(', ')}. С тях се представяме пред регистъра; от 01.06.2027 той ще отказва заявки без тях.`;
-  }
   root.append(
     h('p', { class: 'small muted' }, 'Данните идват от Административния регистър на държавната администрация (iisda.government.bg): държавни такси, срок, начини на заявяване и образци на документите. След свързване проверяваме всяка нощ дали институцията ги е променила и Ви известяваме по имейл.'),
-    note && h('div', { class: 'alert alert--warn', role: 'status' }, note),
+    requesterAlert(requesterMissing) || '',
     linkedCard() || '',
     h('div', { class: 'field' }, h('label', {}, linked ? 'Свържете с друга услуга' : 'Търсете услугата в регистъра'),
       h('div', { class: 'row iisda-search' }, q, h('button', { class: 'btn btn--small', type: 'button', onclick: search }, 'Търсете'))),
@@ -181,7 +185,7 @@ export async function viewIisda(page) {
   page(
     h('header', { class: 'page-head' }, h('div', { class: 'page-head__text' }, h('h1', {}, 'Административен регистър'),
       h('p', { class: 'muted' }, 'Връзката с регистъра на услугите на държавната администрация (ИИСДА): държавни такси, срокове и образци. Вижда се само от служителите.'))),
-    data.requesterMissing.length > 0 && h('div', { class: 'alert alert--warn', role: 'status' }, `Попълнете в „Настройки“: ${data.requesterMissing.join(', ')}. От 01.06.2027 регистърът ще отказва заявки без тях.`),
+    requesterAlert(data.requesterMissing),
     h('section', { class: 'card stack' }, h('h2', { class: 'card__title' }, 'Състояние'), facts),
     linked,
     h('section', { class: 'card stack' }, h('h2', { class: 'card__title' }, 'Търсене в регистъра'),
