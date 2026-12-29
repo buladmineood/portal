@@ -1325,6 +1325,14 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       if (!chosen) errors.variant = 'Изберете вариант.';
       else variantLine = `Вариант: ${chosen.label}`;
     }
+    // Пакет (например издирване на наследство): клиентът отбелязва кое му трябва и кое вече има.
+    if (custom?.packageItems?.length) {
+      const wanted = new Set((Array.isArray(body.packageNeed) ? body.packageNeed : []).map((x) => clean(x, 120)));
+      const need = custom.packageItems.filter((x) => wanted.has(x.label));
+      const have = custom.packageItems.filter((x) => !wanted.has(x.label));
+      if (!need.length) errors.packageNeed = 'Отбележете поне едно нещо, което Ви трябва.';
+      else variantLine = [variantLine, `Пакет: нужни ${need.length} от ${custom.packageItems.length}`, ...need.map((x) => `— Нужно: ${x.label}`), ...have.map((x) => `— Има го: ${x.label}`)].filter(Boolean).join('\n');
+    }
     if (custom?.fields.length) {
       const checked = validateFields(custom.fields, body.fields);
       Object.assign(errors, checked.errors);
@@ -1349,10 +1357,10 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       details = formSummary(definition, data, details);
     } else if (customLines.length) {
       details = [...customLines, ...(details ? ['', `Бележка от клиента: ${details}`] : [])].join('\n').slice(0, 6000);
-    } else if (details.length < 10) {
+    } else if (details.length < 10 && !custom?.packageItems?.length) {
       errors.details = 'Опишете накратко какво трябва да се свърши.';
     }
-    if (variantLine) details = `${variantLine}\n${details}`.slice(0, 6000);
+    if (variantLine) details = (details ? `${variantLine}\n${details}` : variantLine).slice(0, 6000);
     // Някои услуги изискват ЕГН/ЛНЧ; ако липсва в профила, клиентът го въвежда със заявката.
     const identityField = client.companyName ? 'representativeEgn' : 'egn';
     const identityNumber = clean(body.identityNumber, 10);

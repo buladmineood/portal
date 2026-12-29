@@ -1080,6 +1080,20 @@ details.panel[open] .panel__summary { margin-bottom: 16px; }
 .variant-row { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr) 72px 40px; gap: 8px; align-items: start; }
 .variant-row .field { margin: 0; }
 .variant-row--head { align-items: end; }
+.package-row { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr) 72px 40px; gap: 8px; align-items: start; padding-bottom: 8px; border-bottom: 1px dashed var(--line); }
+.package-row .field { margin: 0; }
+.package-row__note { grid-column: 1 / -2; }
+.package-row--head { align-items: end; border-bottom: 0; padding-bottom: 0; }
+.package-picker__list { display: grid; gap: 8px; }
+.package-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); }
+.package-item--have { background: var(--bg); }
+.package-item--have .package-item__name { color: var(--ink-2); }
+.package-item__name { font-weight: 600; }
+.package-item__choice { display: inline-flex; border: 1px solid var(--field-line); border-radius: 999px; overflow: hidden; }
+.package-item__choice label { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; cursor: pointer; font-size: .9rem; }
+.package-item__choice input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.package-item__choice label:has(input:checked) { background: var(--brand); color: var(--on-primary); }
+.package-item__choice label:has(input:focus-visible) { outline: 2px solid var(--gold); outline-offset: -2px; }
 .builder-field { padding: 12px; }
 .builder-field__line { display: grid; grid-template-columns: minmax(0, 1fr) 170px auto; gap: 8px; align-items: start; }
 .builder-field .field { margin: 0; }
@@ -1093,6 +1107,10 @@ details.panel[open] .panel__summary { margin-bottom: 16px; }
   .builder-list { position: static; max-height: 420px; }
   .variant-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .variant-row--head { display: none; }
+  .package-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .package-row__note { grid-column: 1 / -1; }
+  .package-row--head { display: none; }
+  .package-item { grid-template-columns: minmax(0, 1fr); }
   .builder-field__line { grid-template-columns: minmax(0, 1fr); }
 }
 

@@ -244,3 +244,34 @@ test('IBAN: кирилица, която изглежда като латини�
   assert.match(ibanProblem('BG80BNBG96611020345679'), /Контролните цифри/);
   assert.match(ibanProblem('BG80BNBG9661102034567'), /22 знака/);
 });
+
+test('пакет: клиентът отбелязва кое му трябва и кое има; в заявката е описано, празен избор не се приема', async () => {
+  const { api } = setup();
+  await register(api);
+  const bad = await api('POST', '/api/admin/services', { as: 'op', body: { serviceName: 'Издирване на наследство', serviceCategory: 'Имоти', packageItems: [{ label: 'А', fee: 'abc' }, { label: 'а' }] } });
+  assert.equal(bad.status, 422);
+  assert.ok(bad.data.error.fields['packageItems.0.fee']);
+  assert.ok(bad.data.error.fields.packageItems);
+  const created = await api('POST', '/api/admin/services', { as: 'op', body: {
+    serviceName: 'Издирване на наследство', serviceCategory: 'Имоти', serviceStatus: 'Публикувана', fee: '20,00',
+    packageItems: [
+      { label: 'Удостоверение за наследници', note: 'от общината', fee: '15,00', stateFee: '5,00', days: '7' },
+      { label: 'Справка за имоти', fee: '25,00', stateFee: '0', days: '3' },
+      { label: 'Справка за МПС', fee: '10,00', stateFee: '' },
+    ],
+  } });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const info = (await api('GET', '/api/meta')).data.serviceInfo['Издирване на наследство'];
+  assert.deepEqual(info.packageItems.map((x) => [x.label, x.feeCents, x.stateFeeCents, x.days]), [
+    ['Удостоверение за наследници', 1500, 500, 7], ['Справка за имоти', 2500, 0, 3], ['Справка за МПС', 1000, null, null],
+  ]);
+  const none = await api('POST', '/api/requests', { as: 'alice', body: { serviceCategory: 'Имоти', service: 'Издирване на наследство', packageNeed: [] } });
+  assert.equal(none.status, 422);
+  assert.ok(none.data.error.fields.packageNeed);
+  const ok = await api('POST', '/api/requests', { as: 'alice', body: { serviceCategory: 'Имоти', service: 'Издирване на наследство', packageNeed: ['Справка за имоти', 'Справка за МПС', 'Нещо чуждо'] } });
+  assert.equal(ok.status, 201, JSON.stringify(ok.data));
+  assert.equal(ok.data.request.details, 'Пакет: нужни 2 от 3\n— Нужно: Справка за имоти\n— Нужно: Справка за МПС\n— Има го: Удостоверение за наследници');
+  // Махане на пакета.
+  const cleared = await api('PATCH', `/api/admin/services/${created.data.service.id}`, { as: 'op', body: { packageItems: [] } });
+  assert.deepEqual(cleared.data.service.packageItems, []);
+});

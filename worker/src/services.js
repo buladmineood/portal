@@ -29,6 +29,7 @@ export const FIELD_TYPES = { text: 'Кратък текст', textarea: 'Дъл�
 const STATUSES = ['Чернова', 'Публикувана', 'Скрита'];
 const MAX_FIELDS = 20;
 const MAX_VARIANTS = 30; // с няколко администрации всяка има свои варианти
+const MAX_PACKAGE = 20; // услуги в един пакет (например издирване на наследство)
 const CACHE_MS = 60 * 1000;
 // Полета, които не се събират през конструктора: ЕГН се иска само през профила, с маскиране и запис в историята.
 const FORBIDDEN_LABEL = /(егн|лнч|единен граждански|парола|pin|пин|cvv|карта)/i; // старият вид полета; ЕГН има свой вид във формуляра
@@ -66,6 +67,7 @@ export function serviceInfo(s) {
     stateFeeNote: s.stateFeeNote || '',
     stateFeeSource: s.stateFeeSource || '',
     variants: parse(s.variants, []),
+    packageItems: parse(s.packageItems, []),
     keywords: s.keywords || '',
     featured: s.featured === 'Да',
     legalDays: s.legalDays ? Number(s.legalDays) : null,
@@ -279,6 +281,26 @@ export function createServices(deps) {
       });
       if (new Set(out.map((v) => v.label)).size !== out.length) errors.variants = 'Вариантите трябва да са с различни имена.';
       fields.variants = JSON.stringify(out);
+    }
+    if (body.packageItems !== undefined) {
+      // Пакет: клиентът отбелязва кои от тези услуги му трябват и кои документи вече има.
+      const list = Array.isArray(body.packageItems) ? body.packageItems : [];
+      if (list.length > MAX_PACKAGE) errors.packageItems = `До ${MAX_PACKAGE} услуги в пакет.`;
+      const out = list.slice(0, MAX_PACKAGE).map((v, i) => {
+        const label = clean(v?.label, 120);
+        if (!label) errors[`packageItems.${i}.label`] = 'Напишете какво включва.';
+        const amount = (key) => {
+          if (v?.[key] === undefined || v[key] === '' || v[key] === null) return null;
+          const c = parseAmount(String(v[key]));
+          if (c === null) errors[`packageItems.${i}.${key}`] = 'Напишете сума, например 20,00.';
+          return c;
+        };
+        const days = v?.days === undefined || v.days === '' || v.days === null ? null : Number(v.days);
+        if (days !== null && !(Number.isInteger(days) && days >= 0 && days <= 365)) errors[`packageItems.${i}.days`] = 'От 0 до 365 дни.';
+        return { label, note: clean(v?.note, 200), feeCents: amount('fee'), stateFeeCents: amount('stateFee'), days };
+      });
+      if (new Set(out.map((v) => v.label.toLowerCase())).size !== out.length) errors.packageItems = 'Услугите в пакета трябва да са с различни имена.';
+      fields.packageItems = out.length ? JSON.stringify(out) : '';
     }
     if (body.legalDays !== undefined) {
       const n = body.legalDays === '' ? '' : Number(body.legalDays);
