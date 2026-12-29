@@ -43,6 +43,7 @@ export function createSettings(deps) {
       vatNumber: c.vatNumber || '',
       address: c.address || env.BULADMIN_ADDRESS || '',
       manager: c.manager || env.BULADMIN_MANAGER || '',
+      email: c.email || env.BULADMIN_EMAIL || '',
     };
     const iban = b.iban || env.BANK_IBAN || '';
     const bank = iban ? { iban, holder: b.holder || env.BANK_HOLDER || company.name, bank: b.bank || env.BANK_NAME || '', bic: b.bic || '' } : null;
@@ -59,9 +60,11 @@ export function createSettings(deps) {
       vatNumber: clean(body.vatNumber, 20).toUpperCase(),
       address: clean(body.address, 250),
       manager: clean(body.manager, 150),
+      email: clean(body.email, 120).toLowerCase(),
     };
     if (!out.name) errors.name = 'Напишете наименованието.';
     if (out.eik && !isValidEik(out.eik)) errors.eik = 'Този ЕИК не е валиден. Проверете цифрите.';
+    if (out.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(out.email)) errors.email = 'Напишете имейл, например office@buladmin.eu.';
     if (out.vatNumber && !/^BG\d{9,10}$/.test(out.vatNumber)) errors.vatNumber = 'ДДС номерът е BG и 9 или 10 цифри.';
     return { out, errors };
   }
@@ -125,8 +128,15 @@ export function createSettings(deps) {
     ['GET', /^\/api\/admin\/settings\/org$/, show],
     ['PATCH', /^\/api\/admin\/settings\/org$/, update],
   ];
+  // Служебни стойности на други модули (например докъде е внесен основният каталог).
+  async function read(key) {
+    return parse((await rows()).find((r) => r.id === key));
+  }
+
   return {
     get,
+    read,
+    save,
     route(request, path) {
       for (const [method, pattern, fn] of routes) {
         if (request.method === method && pattern.test(path)) return fn(request);

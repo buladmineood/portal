@@ -3,11 +3,11 @@ import {
   fillField, icon, identityFields, isShown, registerLookup, thread, TRACK, uploadFile,
   loginLabel, markClean, mount, mountShell, pageHead, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill, timeAgo,
   toast, tracker,
-} from './core.js?v=8066128085';
+} from './core.js?v=9b4bf8c580';
 import {
   pickFromVault, viewCompanies, viewCompany, viewDocuments, viewInvite,
-} from './moi.js?v=8066128085';
-import { clientCards, eur } from './request-extras.js?v=8066128085';
+} from './moi.js?v=9b4bf8c580';
+import { clientCards, eur } from './request-extras.js?v=9b4bf8c580';
 
 let main;
 let shell;
@@ -749,6 +749,10 @@ async function viewServiceDetails(categoryName, name) {
           variantsTable(item)),
         info.checklist?.length > 0 && h('section', { class: 'panel panel--small' }, h('h2', {}, 'Какво да подготвите'),
           h('ul', { class: 'checklist' }, info.checklist.map((x) => h('li', {}, icon('tick', 18), h('span', {}, x))))),
+        info.iisda?.documents?.length > 0 && h('section', { class: 'panel panel--small stack-tight' }, h('h2', {}, 'Образци от институцията'),
+          h('p', { class: 'small muted' }, 'Не е нужно да ги попълвате сами: ние ги подготвяме по данните от заявката. Тук са за справка.'),
+          h('ul', { class: 'doc-links' }, info.iisda.documents.map((d) => h('li', {}, icon('doc', 16), h('a', { href: d.url, target: '_blank', rel: 'noopener' }, d.name)))),
+          info.iisda.url && h('p', { class: 'small muted' }, 'По данни от ', h('a', { href: info.iisda.url, target: '_blank', rel: 'noopener' }, 'Административния регистър'), info.iisda.batchName ? `, ${info.iisda.batchName}` : '', '.')),
         h('section', { class: 'panel panel--small' }, h('h2', {}, 'Как протича'),
           h('ol', { class: 'numbered muted' },
             h('li', {}, hasForm(item) ? 'Попълвате онлайн формуляра. Отнема няколко минути.' : 'Описвате накратко какво е нужно.'),

@@ -11,6 +11,7 @@ import { createCompanies } from './companies.js';
 import { createExtras } from './extras.js';
 import { createServices, validateFields } from './services.js';
 import { createSettings } from './settings.js';
+import { createIisda } from './iisda.js';
 import { createCategories } from './categories.js';
 import { createDiscounts, normalizeCode } from './discounts.js';
 import { createSeo } from './seo.js';
@@ -1641,9 +1642,18 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     lookup: lookup || ((eik) => lookupEik(eik, { fetchImpl, now, fresh: true })),
   });
   const categories = createCategories({ store, now, nowIso, json, readBody, requireSession, requireOperator, requireAdmin, failIfErrors, baseCatalog: CATALOG });
+  // Административният регистър: представяме се с данните на БУЛАДМИН от „Настройки“.
+  const iisda = createIisda({ env, fetchImpl, now, company: async () => (await settings.get()).company });
+  // Служебно писмо до активните администратори (например за промени в регистъра).
+  async function notifyAdmins(subject, { action, ...message }) {
+    const admins = (await store.list('operators')).filter((o) => o.isActive === 'Да' && o.role === ADMIN_ROLE);
+    for (const a of admins) {
+      await sendMail(env.MAIL_NOREPLY, a.id, subject, { ...message, ...(action ? { action: { label: action.label, url: `${env.PORTAL_ORIGIN}${action.path}` } } : {}) });
+    }
+  }
   const services = createServices({
     store, now, nowIso, json, readBody, requireSession, requireOperator, requireAdmin, failIfErrors, baseCatalog: CATALOG, baseInfo: BASE_INFO,
-    baseForms: FORMS, serviceForms: SERVICE_FORMS, presets: FORM_PRESETS, categories,
+    baseForms: FORMS, serviceForms: SERVICE_FORMS, presets: FORM_PRESETS, categories, settings, iisda, notifyAdmins,
   });
   categories.setOnChange(services.clearCache);
   // Началната страница от GitHub Pages е шаблонът на страниците за търсачките.
@@ -1742,5 +1752,7 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
   }
   // Всеки ден по график: напомняния към клиенти и служители.
   handle.daily = async () => ({ ...(await extras.daily()), ...(await vault.daily()), ...(await companies.daily()) });
+  // Отделен график (свой лимит на заявките): проверка на услугите, свързани с Административния регистър.
+  handle.iisdaDaily = () => services.iisdaDaily();
   return handle;
 }

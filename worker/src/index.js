@@ -4,6 +4,8 @@ import { obrabotvane } from './obrabotvane.js';
 import { GraphStore } from './store.js';
 
 let handler;
+// Нощната проверка в Административния регистър е отделно от напомнянията (виж [triggers]).
+const IISDA_CRON = '30 4 * * *';
 
 // Само за id.buladmin.eu, през вътрешна връзка между двата Worker-а. По интернет няма адрес, който да води тук.
 export class LichniDanni extends WorkerEntrypoint {
@@ -19,6 +21,7 @@ export default {
   // Напомнянията по график: виж [triggers] в wrangler.toml.
   scheduled(event, env, ctx) {
     handler ??= createApp({ env, store: new GraphStore(env) });
-    ctx.waitUntil(handler.daily().then((summary) => console.log('daily', JSON.stringify(summary))));
+    const job = event.cron === IISDA_CRON ? handler.iisdaDaily() : handler.daily();
+    ctx.waitUntil(job.then((summary) => console.log(event.cron === IISDA_CRON ? 'iisda' : 'daily', JSON.stringify(summary))));
   },
 };

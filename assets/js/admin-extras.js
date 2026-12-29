@@ -2,8 +2,9 @@
 // Отделно: страниците „Бланки“ и „Готови отговори“ и допълненията към таблото.
 import {
   api, confirmDialog, emptyState, formatDate, formatTime, formDialog, h, icon, pageHead, showError, showFieldErrors, timeAgo, toast,
-} from './core.js?v=8066128085';
-import { formEditor, legacyToForm } from './admin-catalog.js?v=8066128085';
+} from './core.js?v=9b4bf8c580';
+import { formEditor, legacyToForm } from './admin-catalog.js?v=9b4bf8c580';
+import { iisdaPanel } from './admin-iisda.js?v=9b4bf8c580';
 
 const enc = encodeURIComponent;
 export const eur = (cents) => `${(Number(cents || 0) / 100).toLocaleString('bg-BG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
@@ -534,7 +535,7 @@ export async function viewReplies(page, { isAdmin }) {
 
 // --- Страница „Услуги“: конструктор ---
 
-const BUILDER_TABS = [['about', 'Описание'], ['price', 'Цена и срок'], ['form', 'Формуляр'], ['seo', 'Адрес и SEO'], ['publish', 'Публикуване']];
+const BUILDER_TABS = [['about', 'Описание'], ['price', 'Цена и срок'], ['iisda', 'Адм. регистър'], ['form', 'Формуляр'], ['seo', 'Адрес и SEO'], ['publish', 'Публикуване']];
 const TRANSLIT = {
   а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p',
   р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sht', ъ: 'a', ь: 'y', ю: 'yu', я: 'ya', ѝ: 'i',
@@ -579,39 +580,93 @@ export async function viewServices(page, { isAdmin }) {
   const fromBuiltIn = (b) => ({ ...blank(b.category), ...(b.info || {}), serviceName: b.name, serviceCategory: b.category, serviceStatus: 'Публикувана', fields: b.info?.fields || [], form: null });
   const open = (e) => { current = e.row || fromBuiltIn(e.builtIn); tab = 'about'; render(); };
 
+  // Внасяне на основните услуги като обикновени записи: тече само, когато администратор отвори страницата.
+  let importing = null;
+  const runImport = async () => {
+    if (importing || !isAdmin || !data.builtIn.length) return;
+    importing = { done: 0, total: data.builtIn.length };
+    render();
+    try {
+      for (let i = 0; i < 30; i++) {
+        const r = await api('/admin/services/import-built-in', { method: 'POST' });
+        importing.done += r.imported;
+        render();
+        if (!r.remaining) break;
+      }
+      Object.assign(data, await api('/admin/services'));
+      toast('Основните услуги са внесени в каталога и вече се редактират като всички останали.');
+    } catch (err) { toast(err.message, 'error'); }
+    importing = null;
+    render();
+  };
+  let filter = 'all';
+  const FILTERS = [
+    ['all', 'Всички', () => true],
+    ['published', 'Видими', (e) => ['Основна', 'Публикувана'].includes(statusOf(e)) && !e.row?.availability],
+    ['drafts', 'Чернови', (e) => statusOf(e) === 'Чернова'],
+    ['paused', 'Спрени', (e) => !!e.row?.availability],
+    ['hidden', 'Скрити', (e) => statusOf(e) === 'Скрита'],
+    ['iisda', 'Адм. регистър', (e) => !!e.row?.iisdaLink],
+    ['changes', 'С промяна в регистъра', (e) => !!e.row?.iisdaLink?.change],
+  ];
+  const priceOf = (e) => {
+    const i = e.row || e.builtIn?.info || {};
+    const parts = [];
+    if (i.feeCents !== null && i.feeCents !== undefined) parts.push(`от ${eur(i.feeCents)}`);
+    if (i.stateFeeCents !== null && i.stateFeeCents !== undefined) parts.push(i.stateFeeCents === 0 ? 'без такса' : `такса ${eur(i.stateFeeCents)}`);
+    return parts.join(' · ') || 'по оферта';
+  };
+
   const render = () => {
+    if (current) {
+      page(
+        pageHead('Услуги', null, h('button', { class: 'btn btn--ghost btn--small', type: 'button', onclick: () => { current = null; render(); } }, icon('back', 16), 'Всички услуги')),
+        editor(current));
+      return;
+    }
     const all = entries();
     const q = query.trim().toLocaleLowerCase('bg');
-    const shown = all.filter((e) => !q || `${e.name} ${e.category}`.toLocaleLowerCase('bg').includes(q));
+    const test = FILTERS.find(([key]) => key === filter)[2];
+    const shown = all.filter((e) => test(e) && (!q || `${e.name} ${e.category} ${e.row?.keywords || ''}`.toLocaleLowerCase('bg').includes(q)));
     const groups = new Map();
     for (const e of shown) groups.set(e.category, [...(groups.get(e.category) || []), e]);
     const search = h('input', {
       type: 'search', value: query, placeholder: 'Търсете услуга', 'aria-label': 'Търсете услуга',
-      oninput: (ev) => { query = ev.target.value; const pos = ev.target.selectionStart; render(); const again = document.querySelector('.builder-list input[type=search]'); again?.focus(); again?.setSelectionRange(pos, pos); },
+      oninput: (ev) => { query = ev.target.value; const pos = ev.target.selectionStart; render(); const again = document.querySelector('.services-admin input[type=search]'); again?.focus(); again?.setSelectionRange(pos, pos); },
     });
-    const counts = { published: all.filter((e) => ['Основна', 'Публикувана'].includes(statusOf(e))).length, drafts: all.filter((e) => statusOf(e) === 'Чернова').length, hidden: all.filter((e) => statusOf(e) === 'Скрита').length };
-    const list = h('section', { class: 'card card--list builder-list' },
-      h('div', { class: 'card__head stack-tight' }, h('h2', {}, 'Всички услуги'),
-        h('p', { class: 'small muted' }, `${counts.published} видими · ${counts.drafts} чернови · ${counts.hidden} скрити`), search),
+    const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Филтър' }, FILTERS.map(([key, label, fn]) => {
+      const n = all.filter(fn).length;
+      if (key !== 'all' && !n) return null;
+      return h('button', { class: 'chip', type: 'button', 'aria-pressed': String(filter === key), onclick: () => { filter = key; render(); } }, `${label} `, h('span', { class: 'muted' }, String(n)));
+    }));
+    const pill = (e) => {
+      const st = statusOf(e);
+      if (e.row?.iisdaLink?.change) return h('span', { class: 'pill', 'data-offer': 'Изпратена' }, 'Промяна в регистъра');
+      if (AVAIL_PILL[e.row?.availability]) return h('span', { class: 'pill', 'data-offer': AVAIL_PILL[e.row.availability][1] }, AVAIL_PILL[e.row.availability][0]);
+      return st === 'Основна' ? h('span', { class: 'pill' }, 'Видима') : h('span', { class: 'pill', 'data-offer': STATUS_PILL[st] }, st);
+    };
+    const list = h('section', { class: 'card card--list services-admin' },
+      h('div', { class: 'card__head services-admin__head' },
+        h('div', {}, h('h2', {}, 'Каталог'), h('p', { class: 'small muted' }, `${all.length} услуги в ${new Set(all.map((e) => e.category)).size} категории`)),
+        search),
+      h('div', { class: 'services-admin__filters' }, chips),
       shown.length ? [...groups].map(([category, items]) => h('div', { class: 'builder-list__group' },
-        h('div', { class: 'builder-list__cat' }, category),
-        items.map((e) => {
-          const st = statusOf(e);
-          const active = current && current.serviceName === e.name && current.serviceName;
-          return h('button', { class: 'builder-list__row', type: 'button', 'aria-current': active ? 'true' : undefined, onclick: () => open(e) },
-            h('span', { class: 'builder-list__name' }, e.name,
-              h('span', { class: 'small muted' }, e.builtIn ? (e.row ? 'основна, с промени' : 'основна') : e.row.form ? `${e.row.form.sections.length} ${e.row.form.sections.length === 1 ? 'секция' : 'секции'}` : `${e.row.fields.length} полета`)),
-            AVAIL_PILL[e.row?.availability] ? h('span', { class: 'pill', 'data-offer': AVAIL_PILL[e.row.availability][1] }, AVAIL_PILL[e.row.availability][0])
-              : st === 'Основна' ? h('span', { class: 'pill' }, 'Видима') : h('span', { class: 'pill', 'data-offer': STATUS_PILL[st] }, st));
-        })))
-        : h('p', { class: 'small muted', style: 'padding:16px' }, 'Няма услуга с това име.'));
+        h('div', { class: 'builder-list__cat' }, category, h('span', { class: 'muted' }, ` · ${items.length}`)),
+        items.map((e) => h('button', { class: 'builder-list__row services-admin__row', type: 'button', onclick: () => open(e) },
+          h('span', { class: 'builder-list__name' }, e.name,
+            h('span', { class: 'small muted' }, e.builtIn ? 'идва от кода на портала, внася се' : e.row.form ? `формуляр: ${e.row.form.sections.length} ${e.row.form.sections.length === 1 ? 'секция' : 'секции'}` : e.row.fields.length ? `${e.row.fields.length} полета` : 'свободно описание')),
+          h('span', { class: 'small muted services-admin__price' }, priceOf(e)),
+          h('span', { class: 'small services-admin__iisda' }, e.row?.iisdaLink ? `ИИСДА № ${e.row.iisdaLink.number}` : ''),
+          pill(e)))))
+        : h('p', { class: 'small muted', style: 'padding:16px' }, q ? 'Няма услуга с това име.' : 'Няма услуги с този филтър.'));
     page(
-      pageHead('Услуги', 'Каталогът, който виждат клиентите: описание, цени и държавни такси, варианти, формуляр. Промените се виждат в портала до минута.',
+      pageHead('Услуги', 'Каталогът, който виждат клиентите: описание, цени и държавни такси, варианти, формуляр, връзка с Административния регистър. Промените се виждат в портала до минута.',
         isAdmin && h('button', { class: 'btn btn--small', type: 'button', onclick: () => { current = blank(); tab = 'about'; render(); } }, icon('plus', 16), 'Нова услуга')),
-      h('div', { class: 'split split--builder' },
-        h('div', { class: 'stack' }, current ? editor(current) : emptyState('doc', 'Изберете услуга', isAdmin ? 'Изберете от списъка или създайте нова. Основна услуга може да допълните, да ѝ сложите цена и държавна такса или да я скриете.' : 'Изберете от списъка, за да видите настройките.')),
-        h('aside', { class: 'stack' }, list)),
-    );
+      importing && h('div', { class: 'alert alert--info', role: 'status' }, `Внасяме основните услуги в каталога: ${importing.done} от ${importing.total}…`),
+      !importing && data.builtIn.length > 0 && !isAdmin && h('div', { class: 'alert alert--info', role: 'status' }, `${data.builtIn.length} основни услуги още идват от кода на портала. Ще се внесат в каталога, когато администратор отвори тази страница.`),
+      data.iisda?.requesterMissing?.length > 0 && isAdmin && h('div', { class: 'alert alert--warn', role: 'status' },
+        `За Административния регистър попълнете в „Настройки“: ${data.iisda.requesterMissing.join(', ')}. От 01.06.2027 регистърът ще отказва заявки без тях.`),
+      list);
   };
 
   const editor = (s) => {
@@ -764,8 +819,40 @@ export async function viewServices(page, { isAdmin }) {
           },
         }, isBuiltIn ? 'Върнете основния вид' : 'Изтрийте'))));
 
+    // --- Административен регистър ---
+    let pendingLink; // undefined = без промяна, null = махане, { number, batch } = нова връзка
+    const applySuggestion = (sg, opts) => {
+      const el = form.elements;
+      if (opts.description && sg.description) el.description.value = sg.description;
+      if (opts.fees) {
+        el.stateFee.value = sg.stateFeeCents === null ? '' : centsText(sg.stateFeeCents);
+        el.stateFeeNote.value = sg.stateFeeNote || '';
+        if (sg.stateFeeSource) el.stateFeeSource.value = sg.stateFeeSource;
+        const rows = [...variantRows.querySelectorAll('[data-variant]')];
+        for (const v of sg.variants) {
+          const row = rows.find((r) => r.querySelector('[data-k=label]').value.trim().toLocaleLowerCase('bg') === v.label.toLocaleLowerCase('bg'));
+          if (row) {
+            row.querySelector('[data-k=stateFee]').value = centsText(v.stateFeeCents);
+            if (opts.term && v.days !== null) row.querySelector('[data-k=days]').value = v.days;
+          } else if (variantRows.children.length < MAX_VARIANTS) addVariant({ label: v.label, stateFeeCents: v.stateFeeCents, days: opts.term ? v.days : null });
+        }
+      }
+      if (opts.term && sg.legalDays !== null) el.legalDays.value = sg.legalDays;
+      if (opts.checklist && sg.checklist.length) {
+        const have = el.checklist.value.split('\n').map((x) => x.trim()).filter(Boolean);
+        el.checklist.value = [...new Set([...have, ...sg.checklist])].slice(0, 20).join('\n');
+      }
+      updatePreview();
+      updateSnippet();
+    };
+    panels.iisda = iisdaPanel({
+      service: s, isAdmin, requesterMissing: data.iisda?.requesterMissing || [],
+      fill: applySuggestion, setLink: (v) => { pendingLink = v; },
+      onResolved: async (svc) => { Object.assign(data, await api('/admin/services')); current = data.services.find((x) => x.id === svc.id) || null; tab = 'iisda'; render(); },
+    });
+
     const tabsNav = h('div', { class: 'tabs tabs--buttons', role: 'tablist' }, BUILDER_TABS.map(([key, label]) => {
-      tabButtons[key] = h('button', { type: 'button', role: 'tab', onclick: () => showTab(key) }, label);
+      tabButtons[key] = h('button', { type: 'button', role: 'tab', onclick: () => showTab(key) }, label, key === 'iisda' && s.iisdaLink?.change ? h('span', { class: 'tab-dot', 'aria-label': 'има промяна' }) : '');
       return tabButtons[key];
     }));
     const body = h('fieldset', { class: 'builder-body', disabled: !isAdmin }, Object.values(panels));
@@ -825,6 +912,7 @@ export async function viewServices(page, { isAdmin }) {
         availability: el.availability.value, availabilityNote: el.availabilityNote.value,
         slug: el.slug.value.trim().toLowerCase(), seoTitle: el.seoTitle.value, seoDescription: el.seoDescription.value,
       };
+      if (pendingLink !== undefined) payload.iisda = pendingLink;
       // Формулярът се изпраща само при промяна (или за нова услуга), за да не се „замразят“ основните формуляри.
       if (formDirty || s.__resetForm || (!s.id && !isBuiltIn)) {
         payload.form = s.__resetForm && !formDirty ? null : editorForm.value();
@@ -859,4 +947,5 @@ export async function viewServices(page, { isAdmin }) {
       form);
   };
   render();
+  runImport();
 }

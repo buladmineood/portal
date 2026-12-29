@@ -1,0 +1,197 @@
+// Внасяне на основните услуги в каталога и връзката с Административния регистър (ИИСДА) с подставен регистър.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createApp, SESSION_COOKIE } from '../src/app.js';
+import { signToken } from '../src/crypto.js';
+import { CATALOG } from '../src/catalog.js';
+import { parseDetails, requesterHeaders, rfc8187, suggestion, termDays, toCents } from '../src/iisda.js';
+import { MemoryStore } from '../src/store.js';
+
+const ORIGIN = 'https://portal.test';
+const env = { PORTAL_ORIGIN: ORIGIN, SESSION_SECRET: 'test-secret', MAIL_ENABLED: 'true', MAIL_NOREPLY: 'no-reply@portal.test' };
+const SHELL = '<!DOCTYPE html><html lang="bg"><head><title>Каталог</title><meta name="description" content="x"><link rel="canonical" href="https://portal.test/"></head><body><main id="main"><!--seo--></main></body></html>';
+
+// Отговорите са съкратени копия на истинските от iisda.government.bg (v3).
+const envelope = (op, inner) => `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><${op}Response xmlns="http://iisda.government.bg/AdmServices/IntegrationServices/v3">${inner}</${op}Response></s:Body></s:Envelope>`;
+const mainData = envelope('SearchAdmServiceMainData', '<SearchAdmServiceMainDataResult><AdmServiceMainDataType ServiceNumber="360" SectionName="Услуги, предоставяни от централни администрации" Name="Издаване на скица на поземлен имот в урбанизирана територия" Description="Скица" IsFromEU="false" IsInternalAdminService="false" IsRegime="false"/></SearchAdmServiceMainDataResult>');
+const batches = envelope('SearchBatchesForAdmService', '<SearchBatchesForAdmServiceResult ServiceNumber="360" ServiceStatus="Registered"><BatchIdentNumber xmlns="http://iisda.government.bg/AdmServices/">0000000587</BatchIdentNumber></SearchBatchesForAdmServiceResult>');
+const ras = '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><SearchBatchesIdentificationInfoResponse><SearchBatchesIdentificationInfoResult><BatchIdentificationInfoType BatchID="587" Type="AdmStructure" IdentificationNumber="0000000587" Name="Агенция по геодезия, картография и кадастър" UIC="130362903" Status="Active"/></SearchBatchesIdentificationInfoResult></SearchBatchesIdentificationInfoResponse></s:Body></s:Envelope>';
+const details = (normal) => envelope('SearchAdmServices', `<SearchAdmServicesResult><AdmServiceBatchDataType>
+<AdmServiceData ServiceNumber="360" Name="Издаване на скица на поземлен имот в урбанизирана територия" IsProvided="true" xmlns="http://iisda.government.bg/AdmServices/v3"><LegalBasis RegulatoryActName="Закон за кадастъра и имотния регистър" xmlns="http://iisda.government.bg/AdmServices/"><StructuredData Article="49б"/></LegalBasis><Description xmlns="http://iisda.government.bg/AdmServices/">Агенцията издава скица на поземлен имот.</Description></AdmServiceData>
+<AdmServiceBatchInfo ServiceID="13587" BatchUIC="130362903" BatchName="Агенция по геодезия, картография и кадастър" ServiceNumber="360" Name="Издаване на скица на поземлен имот в урбанизирана територия" ProvisionEAddress="https://kais.cadastre.bg" PublicAdmServiceInfoPreviewUrl="http://iisda.government.bg/ras/adm_structures/organigram/587" RequiredSecurityLevel="Low" xmlns="http://iisda.government.bg/AdmServices/v3">
+<PaymentInfo PaymentKind="Charge" PaymentGenerationKind="Fixed" NormalCost="${normal}" FastCost="40" Currency="BGN" xmlns="http://iisda.government.bg/AdmServices/v2"><PaymentMethods xmlns="http://iisda.government.bg/AdmServices/">Bank</PaymentMethods><Explanations xmlns="http://iisda.government.bg/AdmServices/"><![CDATA[<p>Таксата се предплаща.</p>]]></Explanations></PaymentInfo>
+<GrantTerm xmlns="http://iisda.government.bg/AdmServices/v2">Обикновена услуга - 7 работни дни  Бърза услуга - 3 работни дни</GrantTerm>
+<ServiceApplicationMethods xmlns="http://iisda.government.bg/AdmServices/v2"><Method xmlns="http://iisda.government.bg/AdmServices/">ApplicationByEPortal</Method></ServiceApplicationMethods>
+<Stages xmlns="http://iisda.government.bg/AdmServices/v2"><Stage Name="Необходими документи" xmlns="http://iisda.government.bg/AdmServices/"><Description><![CDATA[<p>Заявление;</p><p>Документ за самоличност &ndash; при заявяване на място;</p>]]></Description></Stage></Stages>
+<ModelDocuments xmlns="http://iisda.government.bg/AdmServices/v2"><Document Name="Заявление за извършване на услуги от КККР" DocumentDownloadUrl="https://iisda.government.bg/adm_services/service_sample_file/13587_150347" xmlns="http://iisda.government.bg/AdmServices/"/></ModelDocuments>
+</AdmServiceBatchInfo></AdmServiceBatchDataType></SearchAdmServicesResult>`);
+
+function setup() {
+  const clock = { t: Date.parse('2026-12-01T09:00:00Z') };
+  const store = new MemoryStore({
+    operators: [
+      { id: 'op@bulmail.eu', fullName: 'Оператор Едно', isActive: 'Да', role: 'Администратор', sessionVersion: '0' },
+      { id: 'plain@bulmail.eu', fullName: 'Обикновен', isActive: 'Да', role: 'Оператор', sessionVersion: '0' },
+    ],
+  });
+  const registry = { normal: '20', calls: [] };
+  const fetchImpl = async (url, init = {}) => {
+    const action = /action="([^"]+)"/.exec(init.headers?.['content-type'] || '')?.[1] || '';
+    registry.calls.push({ url: String(url), action, headers: init.headers, body: init.body });
+    const op = action.split('/').pop();
+    const body = { SearchAdmServiceMainData: mainData, SearchBatchesForAdmService: batches, SearchBatchesIdentificationInfo: ras, SearchAdmServices: details(registry.normal) }[op];
+    if (!body) return new Response('not found', { status: 404 });
+    return new Response(body, { status: 200, headers: { 'content-type': 'application/soap+xml' } });
+  };
+  const app = createApp({ env, store, fetchImpl, now: () => new Date(clock.t), fetchShell: async () => SHELL });
+  const api = async (method, path, { as, body } = {}) => {
+    const users = {
+      alice: { sub: 'google:alice', provider: 'google', email: 'alice@example.com' },
+      op: { sub: 'operator:op@bulmail.eu', provider: 'operator', principalId: 'op@bulmail.eu', ver: '0' },
+      plain: { sub: 'operator:plain@bulmail.eu', provider: 'operator', principalId: 'plain@bulmail.eu', ver: '0' },
+    };
+    const headers = {};
+    if (as) headers.cookie = `${SESSION_COOKIE}=${await signToken(users[as], env.SESSION_SECRET, 3600, clock.t)}`;
+    if (method !== 'GET') headers.origin = ORIGIN;
+    if (body !== undefined) headers['content-type'] = 'application/json';
+    const res = await app(new Request(`${ORIGIN}${path}`, { method, headers, body: body && JSON.stringify(body), redirect: 'manual' }));
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    return { status: res.status, data };
+  };
+  return { store, clock, api, app, registry };
+}
+const servicesOf = (meta) => meta.catalog.flatMap((c) => c.services.map((s) => `${c.name} / ${s}`)).sort();
+const importAll = async (api) => {
+  let r;
+  let rounds = 0;
+  do { r = await api('POST', '/api/admin/services/import-built-in', { as: 'op' }); rounds++; assert.equal(r.status, 200, JSON.stringify(r.data)); } while (r.data.remaining > 0 && rounds < 20);
+  return rounds;
+};
+
+test('ИИСДА: разчитане на отговора, превръщане на лева в евро и предложение за услугата', () => {
+  const d = parseDetails(details('20'));
+  assert.equal(d.number, 360);
+  assert.equal(d.batchName, 'Агенция по геодезия, картография и кадастър');
+  assert.equal(d.url, 'https://iisda.government.bg/ras/adm_structures/organigram/587');
+  assert.equal(d.payment.normalCents, 1023);
+  assert.equal(d.payment.fastCents, 2045);
+  assert.deepEqual(d.methods, ['през портал за електронни услуги']);
+  assert.equal(d.documents[0].name, 'Заявление за извършване на услуги от КККР');
+  assert.deepEqual(d.legalBasis, ['чл. 49б от Закон за кадастъра и имотния регистър']);
+  const s = suggestion(d);
+  assert.equal(s.stateFeeCents, 1023);
+  assert.equal(s.legalDays, 7);
+  assert.deepEqual(s.variants.map((v) => [v.label, v.stateFeeCents, v.days]), [['Обикновена', 1023, 7], ['Бърза', 2045, 3]]);
+  assert.deepEqual(s.checklist, ['Заявление', 'Документ за самоличност – при заявяване на място']);
+  assert.match(s.stateFeeNote, /№ 360/);
+  assert.equal(toCents('28.12', 'EUR'), 2812);
+  assert.equal(toCents('x', 'EUR'), null);
+  assert.deepEqual(termDays('30 дни'), { normal: 30 });
+  assert.equal(rfc8187('Администрация'), "UTF-8''%D0%90%D0%B4%D0%BC%D0%B8%D0%BD%D0%B8%D1%81%D1%82%D1%80%D0%B0%D1%86%D0%B8%D1%8F");
+  assert.deepEqual(requesterHeaders({ eik: '123', name: 'БУЛАДМИН', email: '' }).missing.length, 3);
+});
+
+test('внасяне: основните услуги стават записи в каталога, без загуба и без двойни', async () => {
+  const { api, store } = setup();
+  const before = servicesOf((await api('GET', '/api/meta')).data);
+  assert.equal((await api('POST', '/api/admin/services/import-built-in', { as: 'plain' })).status, 403);
+  // Основна услуга, редактирана преди внасянето, пази промените си.
+  const edited = await api('POST', '/api/admin/services', { as: 'op', body: { serviceName: 'Портали', serviceCategory: 'Електронни услуги', serviceStatus: 'Публикувана', description: 'Моето описание' } });
+  assert.equal(edited.status, 201);
+  const rounds = await importAll(api);
+  assert.ok(rounds > 1, 'внася се на части');
+  const total = CATALOG.reduce((n, c) => n + c.services.length, 0);
+  assert.equal(store.tables.services.length, total);
+  assert.deepEqual(servicesOf((await api('GET', '/api/meta')).data), before);
+  const list = (await api('GET', '/api/admin/services', { as: 'op' })).data;
+  assert.equal(list.builtIn.length, 0);
+  assert.equal(list.imported, total);
+  assert.equal(list.services.find((s) => s.serviceName === 'Портали').description, 'Моето описание');
+  const ood = list.services.find((s) => s.serviceName === 'Регистрация на ООД или ЕООД');
+  assert.ok(ood.form.sections.length >= 3, 'формулярът е внесен');
+  assert.equal(ood.slug, 'registratsiya-na-ood-ili-eood');
+  assert.equal(ood.stateFeeCents, 2812);
+  // Отново: нищо не се променя.
+  const again = await api('POST', '/api/admin/services/import-built-in', { as: 'op' });
+  assert.deepEqual(again.data, { imported: 0, remaining: 0, total });
+
+  // Преименувана услуга не оставя старото име; изтритата изчезва и не се връща от основния каталог.
+  const renamed = await api('PATCH', `/api/admin/services/${ood.id}`, { as: 'op', body: { serviceName: 'Учредяване на ООД или ЕООД' } });
+  assert.equal(renamed.status, 200);
+  const portals = list.services.find((s) => s.serviceName === 'Портали');
+  assert.equal((await api('DELETE', `/api/admin/services/${portals.id}`, { as: 'op' })).data.builtIn, false);
+  const meta = (await api('GET', '/api/meta')).data;
+  const names = meta.catalog.flatMap((c) => c.services);
+  assert.ok(names.includes('Учредяване на ООД или ЕООД'));
+  assert.ok(!names.includes('Регистрация на ООД или ЕООД'));
+  assert.ok(!names.includes('Портали'));
+  assert.equal(meta.serviceInfo['Учредяване на ООД или ЕООД'].slug, 'registratsiya-na-ood-ili-eood', 'адресът за търсачките не се сменя');
+
+  // Заявка по внесената услуга с формуляр минава както преди.
+  await api('POST', '/api/register', { as: 'alice', body: { kind: 'individual', firstName: 'Алис', lastName: 'Иванова', phone: '+359 888 123 456', contactEmail: 'alice@example.com', city: 'София', address: 'ул. Първа 1', consent: true } });
+  const req = await api('POST', '/api/requests', { as: 'alice', body: { serviceCategory: 'Електронни услуги', service: 'Регистри', details: 'Справка в регистър.' } });
+  assert.equal(req.status, 201, JSON.stringify(req.data));
+});
+
+test('ИИСДА: търсене, администрации, свързване, нощна проверка и приемане на промяната', async () => {
+  const { api, store, registry, app } = setup();
+  // Без данни на БУЛАДМИН заявката минава без заглавията (преходен период) и админът вижда какво липсва.
+  const s1 = await api('GET', '/api/admin/iisda/search?q=360', { as: 'plain' });
+  assert.equal(s1.status, 200, JSON.stringify(s1.data));
+  assert.equal(s1.data.results[0].number, 360);
+  assert.equal(s1.data.requesterMissing.length, 3);
+  assert.equal(registry.calls.at(-1).headers['x-requester-eik'], undefined);
+  assert.equal((await api('GET', '/api/admin/iisda/search?q=360')).status, 401);
+
+  await api('PATCH', '/api/admin/settings/org', { as: 'op', body: { company: { name: 'БУЛАДМИН ЕООД', eik: '123456786', email: 'office@buladmin.test' } } });
+  const svc = await api('GET', '/api/admin/iisda/services/360', { as: 'op' });
+  assert.equal(svc.status, 200);
+  assert.deepEqual(svc.data.providers, [{ batch: '0000000587', name: 'Агенция по геодезия, картография и кадастър', uic: '130362903' }]);
+  const sent = registry.calls.find((c) => c.action.endsWith('SearchBatchesForAdmService')).headers;
+  assert.equal(sent['x-requester-eik'], '123456786');
+  assert.equal(sent['x-requester-name'], rfc8187('БУЛАДМИН ЕООД'));
+  assert.equal(sent['x-requester-email'], 'office@buladmin.test');
+  assert.doesNotMatch(registry.calls.map((c) => c.body).join(''), /alice|ЕГН/);
+
+  const det = await api('GET', '/api/admin/iisda/services/360/587', { as: 'op' });
+  assert.equal(det.status, 200);
+  assert.equal(det.data.suggestion.stateFeeCents, 1023);
+
+  // Свързване при запис на услугата; клиентът вижда образците и връзката към регистъра.
+  const created = await api('POST', '/api/admin/services', { as: 'op', body: { serviceName: 'Скица на имот', serviceCategory: 'Кадастър', serviceStatus: 'Публикувана', stateFee: '10,23', variants: [{ label: 'Обикновена', fee: '20,00', stateFee: '10,23' }, { label: 'Бърза', fee: '30,00', stateFee: '20,45' }], iisda: { number: 360, batch: '587' } } });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const id = created.data.service.id;
+  assert.equal(created.data.service.iisdaLink.batch, '0000000587');
+  const meta = (await api('GET', '/api/meta')).data;
+  assert.deepEqual(meta.serviceInfo['Скица на имот'].iisda.documents.map((d) => d.name), ['Заявление за извършване на услуги от КККР']);
+  assert.equal(meta.serviceInfo['Скица на имот'].iisda.snapshot, undefined, 'вътрешните данни не излизат');
+
+  // Нощна проверка без промяна, после с нова такса: отбелязва се и администраторите получават писмо.
+  assert.equal((await app.iisdaDaily()).iisdaChanged, 0);
+  registry.normal = '25';
+  const mailsBefore = store.sentMail.length;
+  const run = await app.iisdaDaily();
+  assert.equal(run.iisdaChanged, 1);
+  assert.equal(run.iisdaChecked, 1);
+  const mail = store.sentMail.slice(mailsBefore);
+  assert.deepEqual(mail.map((m) => m.to), ['op@bulmail.eu']);
+  assert.match(mail[0].text, /20 лв\. → 25 лв\./);
+  assert.equal((await app.iisdaDaily()).iisdaChanged, 0, 'същата промяна не се праща отново');
+  let row = (await api('GET', '/api/admin/services', { as: 'op' })).data.services.find((s) => s.id === id);
+  assert.equal(row.iisdaLink.change.changes[0].label, 'Такса (обикновена)');
+
+  assert.equal((await api('POST', `/api/admin/services/${id}/iisda`, { as: 'plain', body: { apply: true } })).status, 403);
+  const accepted = await api('POST', `/api/admin/services/${id}/iisda`, { as: 'op', body: { apply: true } });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
+  row = accepted.data.service;
+  assert.equal(row.iisdaLink.change, null);
+  assert.equal(row.stateFeeCents, 1278);
+  assert.deepEqual(row.variants.map((v) => [v.label, v.feeCents, v.stateFeeCents]), [['Обикновена', 2000, 1278], ['Бърза', 3000, 2045]]);
+
+  // Махане на връзката.
+  const unlinked = await api('PATCH', `/api/admin/services/${id}`, { as: 'op', body: { iisda: null } });
+  assert.equal(unlinked.data.service.iisdaLink, null);
+  assert.equal((await api('POST', '/api/admin/services', { as: 'op', body: { serviceName: 'Друга', serviceCategory: 'Кадастър', iisda: { number: 360, batch: 'abc' } } })).status, 422);
+});
