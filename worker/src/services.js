@@ -103,7 +103,9 @@ export function mergeCatalog(base, rows, defaults = {}, imported = []) {
       if (entry) info[name] = entry;
     }
   }
-  for (const s of rows) {
+  // При две копия с едно име важи последно промененото: обработва се последно.
+  const ordered = [...rows].sort((a, b) => Number(a.serviceVersion || 1) - Number(b.serviceVersion || 1) || String(a.updatedAt || '').localeCompare(String(b.updatedAt || '')));
+  for (const s of ordered) {
     if (s.serviceStatus === 'Скрита') {
       for (const c of catalog) c.services = c.services.filter((name) => name !== s.serviceName);
       delete info[s.serviceName];
@@ -329,6 +331,7 @@ export function createServices(deps) {
         category: c.name, name, info: baseInfo(defaults[name], c), form: baseForms[serviceForms[name]] || null, slug: slugify(name),
       }))),
       imported: done.size,
+      duplicates: duplicates(rows).length,
       personTypes: PERSON_TYPES, fieldTypes: FIELD_TYPES, statuses: STATUSES,
       formKinds: FORM_KINDS, prefill: PREFILL, presets, availability: AVAILABILITY,
       iisda: iisda ? { requesterMissing: requester } : null,
@@ -389,15 +392,40 @@ export function createServices(deps) {
 
   // Внасяне на основните услуги от catalog.js като обикновени записи: на части, за да се побере в една заявка.
   // Запис, който вече е редактиран в портала, се пази, като само получава формуляра и адреса си.
+  // Две услуги с едно име не са допустими (create го отказва), а при едновременно внасяне можеха да се появят.
+  // Остава записът с най-новата промяна (по версия и дата); заявките сочат услугата по име, не по запис.
+  function duplicates(rows) {
+    const byName = new Map();
+    for (const r of rows) byName.set(r.serviceName, [...(byName.get(r.serviceName) || []), r]);
+    const extra = [];
+    for (const group of byName.values()) {
+      if (group.length < 2) continue;
+      group.sort((a, b) => Number(b.serviceVersion || 1) - Number(a.serviceVersion || 1) || String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+      extra.push(...group.slice(1));
+    }
+    return extra;
+  }
+
   async function importBuiltIn(request) {
     const operator = requireAdmin(await requireSession(request));
     if (!settings) throw new HttpError(503, 'Настройките не са налични.');
-    const imported = await importedNames();
+    let rows = await store.list('services');
+    const extra = duplicates(rows);
+    if (extra.length) {
+      const batch = extra.slice(0, IMPORT_CHUNK * 2);
+      for (const r of batch) await store.remove('services', r.id);
+      cache = null;
+      return json({ imported: 0, removed: batch.length, remaining: extra.length - batch.length + 1 });
+    }
+    const state = await settings.read(IMPORT_KEY).catch(() => ({}));
+    const imported = Array.isArray(state.imported) ? state.imported : [];
     const done = new Set(imported);
     const all = baseCatalog.flatMap((c) => c.services.map((name) => ({ c, name })));
     const pending = all.filter((x) => !done.has(x.name));
-    if (!pending.length) return json({ imported: 0, remaining: 0, total: all.length });
-    const rows = await store.list('services');
+    if (!pending.length) return json({ imported: 0, removed: 0, remaining: 0, total: all.length });
+    // Друго внасяне тече в момента (друг раздел или администратор): изчакваме го.
+    if (state.lockUntil && Date.parse(state.lockUntil) > now().getTime()) return json({ imported: 0, busy: true, remaining: pending.length, total: all.length });
+    await settings.save(IMPORT_KEY, { ...state, imported, lockUntil: new Date(now().getTime() + 60 * 1000).toISOString() }, operator);
     const at = nowIso();
     const by = operator.fullName || operator.id;
     const chunk = pending.slice(0, IMPORT_CHUNK);
@@ -405,7 +433,9 @@ export function createServices(deps) {
     for (const { c, name } of chunk) {
       const baseForm = baseForms[serviceForms[name]];
       const formSchema = baseForm ? JSON.stringify(readFormDefinition(baseForm, name).definition) : '[]';
-      const row = rows.find((r) => r.serviceName === name);
+      // Постоянен номер на записа: при второ внасяне същата услуга се намира, а не се създава отново.
+      const fixedId = `SV-base-${slugify(name)}`;
+      const row = rows.find((r) => r.serviceName === name) || (await store.find('services', 'id', fixedId))[0];
       if (row) {
         const patch = {};
         const current = readSchema(row.formSchema);
@@ -415,7 +445,7 @@ export function createServices(deps) {
       } else {
         const e = defaults[name] || {};
         await store.create('services', {
-          id: `SV-${crypto.randomUUID()}`, createdAt: at, updatedAt: at, serviceName: name, serviceCategory: c.name,
+          id: fixedId, createdAt: at, updatedAt: at, serviceName: name, serviceCategory: c.name,
           description: e.description || '', outcome: e.outcome || '',
           personTypes: JSON.stringify(c.companyOnly ? ['Юридическо лице'] : PERSON_TYPES), requiresIdentity: c.requiresIdentity ? 'Да' : 'Не',
           formSchema, checklist: (e.checklist || []).join('\n'), defaultFeeCents: str(e.feeCents), legalDays: str(e.legalDays),
@@ -427,9 +457,9 @@ export function createServices(deps) {
       }
       imported.push(name);
     }
-    await settings.save(IMPORT_KEY, { imported, importedAt: at }, operator);
+    await settings.save(IMPORT_KEY, { imported, importedAt: at, lockUntil: '' }, operator);
     cache = null;
-    return json({ imported: chunk.length, remaining: pending.length - chunk.length, total: all.length });
+    return json({ imported: chunk.length, removed: 0, remaining: pending.length - chunk.length, total: all.length });
   }
 
   // --- Административен регистър ---
@@ -442,6 +472,24 @@ export function createServices(deps) {
     const requester = settings ? requesterHeaders((await settings.get()).company).missing : [];
     return json({ ...(await iisda.search(q)), requesterMissing: requester });
   }
+  // Страницата „Адм. регистър“: състоянието на връзката и всички свързани услуги.
+  async function iisdaStatus(request) {
+    requireOperator(await requireSession(request));
+    needIisda();
+    const company = settings ? (await settings.get()).company : {};
+    const idx = await iisda.index().catch(() => null);
+    const rows = await store.list('services');
+    return json({
+      index: idx ? { at: idx.at, count: idx.items.length } : null,
+      requesterMissing: requesterHeaders(company).missing,
+      notifyEmail: company.notifyEmail || '',
+      linked: rows.map((s) => ({ s, link: parse(s.iisda, null) })).filter((x) => x.link?.number).map(({ s, link }) => ({
+        id: s.id, serviceName: s.serviceName, serviceCategory: s.serviceCategory, number: link.number, batchName: link.batchName,
+        name: link.snapshot?.name || '', checkedAt: link.checkedAt, change: link.change, url: link.url,
+      })).sort((a, b) => (b.change ? 1 : 0) - (a.change ? 1 : 0) || a.serviceName.localeCompare(b.serviceName, 'bg')),
+    });
+  }
+
   async function iisdaService(request, number) {
     requireOperator(await requireSession(request));
     needIisda();
@@ -546,6 +594,7 @@ export function createServices(deps) {
     ['POST', /^\/api\/admin\/services\/([\w-]{1,60})\/iisda$/, iisdaResolve],
     ['PATCH', /^\/api\/admin\/services\/([\w-]{1,60})$/, update],
     ['GET', /^\/api\/admin\/iisda\/search$/, iisdaSearch],
+    ['GET', /^\/api\/admin\/iisda\/status$/, iisdaStatus],
     ['GET', /^\/api\/admin\/iisda\/services\/(\d{1,9})$/, iisdaService],
     ['GET', /^\/api\/admin\/iisda\/services\/(\d{1,9})\/(\d{1,10})$/, iisdaDetails],
   ];

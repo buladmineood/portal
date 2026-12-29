@@ -1645,10 +1645,12 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
   // Административният регистър: представяме се с данните на БУЛАДМИН от „Настройки“.
   const iisda = createIisda({ env, fetchImpl, now, company: async () => (await settings.get()).company });
   // Служебно писмо до активните администратори (например за промени в регистъра).
+  // Ако в „Настройки“ е въведен имейл за известия, писмото отива там; иначе до всички активни администратори.
   async function notifyAdmins(subject, { action, ...message }) {
-    const admins = (await store.list('operators')).filter((o) => o.isActive === 'Да' && o.role === ADMIN_ROLE);
-    for (const a of admins) {
-      await sendMail(env.MAIL_NOREPLY, a.id, subject, { ...message, ...(action ? { action: { label: action.label, url: `${env.PORTAL_ORIGIN}${action.path}` } } : {}) });
+    const chosen = String((await settings.get()).company.notifyEmail || '').split(', ').filter(Boolean);
+    const to = chosen.length ? chosen : (await store.list('operators')).filter((o) => o.isActive === 'Да' && o.role === ADMIN_ROLE).map((o) => o.id);
+    for (const address of to) {
+      await sendMail(env.MAIL_NOREPLY, address, subject, { ...message, ...(action ? { action: { label: action.label, url: `${env.PORTAL_ORIGIN}${action.path}` } } : {}) });
     }
   }
   const services = createServices({

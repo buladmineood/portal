@@ -116,7 +116,7 @@ test('внасяне: основните услуги стават записи 
   assert.equal(ood.stateFeeCents, 2812);
   // Отново: нищо не се променя.
   const again = await api('POST', '/api/admin/services/import-built-in', { as: 'op' });
-  assert.deepEqual(again.data, { imported: 0, remaining: 0, total });
+  assert.deepEqual(again.data, { imported: 0, removed: 0, remaining: 0, total });
 
   // Преименувана услуга не оставя старото име; изтритата изчезва и не се връща от основния каталог.
   const renamed = await api('PATCH', `/api/admin/services/${ood.id}`, { as: 'op', body: { serviceName: 'Учредяване на ООД или ЕООД' } });
@@ -199,4 +199,46 @@ test('ИИСДА: търсене, администрации, свързване
   const unlinked = await api('PATCH', `/api/admin/services/${id}`, { as: 'op', body: { iisda: null } });
   assert.equal(unlinked.data.service.iisdaLink, null);
   assert.equal((await api('POST', '/api/admin/services', { as: 'op', body: { serviceName: 'Друга', serviceCategory: 'Кадастър', iisda: { number: 360, batch: 'abc' } } })).status, 422);
+});
+
+test('внасяне: двойни записи се почистват (остава последно промененият), едновременното внасяне не оставя двойни', async () => {
+  const { api, store } = setup();
+  const total = CATALOG.reduce((n, c) => n + c.services.length, 0);
+  // Две внасяния едновременно (два раздела), докрай.
+  await Promise.all([importAll(api), importAll(api)]);
+  const names = store.tables.services.map((s) => s.serviceName);
+  assert.equal(names.length, total, 'без двойни');
+  assert.equal(new Set(names).size, total);
+
+  // Двойник, останал от преди поправката: каталогът ползва променения, а почистването маха другия.
+  const ood = store.tables.services.find((s) => s.serviceName === 'Регистрация на ООД или ЕООД');
+  store.tables.services.push({ ...ood, id: 'SV-old-copy', updatedAt: '2026-11-01T00:00:00Z' });
+  assert.equal((await api('PATCH', `/api/admin/services/${ood.id}`, { as: 'op', body: { availability: 'Временно спряна' } })).status, 200);
+  assert.equal((await api('GET', '/api/meta')).data.serviceInfo['Регистрация на ООД или ЕООД'].availability, 'Временно спряна');
+  await api('POST', '/api/register', { as: 'alice', body: { kind: 'company', companyName: 'Алфа ООД', eik: '123456786', representative: 'Алис Иванова', phone: '+359 888 123 456', contactEmail: 'alice@example.com', city: 'София', address: 'ул. Първа 1', consent: true } });
+  const blocked = await api('POST', '/api/requests', { as: 'alice', body: { serviceCategory: 'Търговски регистър', service: 'Регистрация на ООД или ЕООД', details: 'Нова фирма.' } });
+  assert.equal(blocked.status, 422);
+  assert.match(blocked.data.error.message, /временно не се предлага/);
+  assert.equal((await api('GET', '/api/admin/services', { as: 'op' })).data.duplicates, 1);
+  const clean = await api('POST', '/api/admin/services/import-built-in', { as: 'op' });
+  assert.equal(clean.data.removed, 1);
+  const left = store.tables.services.filter((s) => s.serviceName === 'Регистрация на ООД или ЕООД');
+  assert.deepEqual(left.map((s) => [s.id, s.availability]), [[ood.id, 'Временно спряна']]);
+  assert.equal((await api('GET', '/api/admin/services', { as: 'op' })).data.duplicates, 0);
+});
+
+test('ИИСДА: имейл за известия от „Настройки“ и страницата със състоянието', async () => {
+  const { api, store, registry, app } = setup();
+  assert.equal((await api('PATCH', '/api/admin/settings/org', { as: 'op', body: { company: { name: 'БУЛАДМИН ЕООД', notifyEmail: 'не-е-имейл' } } })).status, 422);
+  assert.equal((await api('PATCH', '/api/admin/settings/org', { as: 'op', body: { company: { name: 'БУЛАДМИН ЕООД', notifyEmail: 'Office@Buladmin.test; iisda@buladmin.test' } } })).status, 200);
+  const created = await api('POST', '/api/admin/services', { as: 'op', body: { serviceName: 'Скица', serviceCategory: 'Кадастър', serviceStatus: 'Публикувана', iisda: { number: 360, batch: '587' } } });
+  assert.equal(created.status, 201);
+  registry.normal = '30';
+  const before = store.sentMail.length;
+  assert.equal((await app.iisdaDaily()).iisdaChanged, 1);
+  assert.deepEqual(store.sentMail.slice(before).map((m) => m.to), ['office@buladmin.test', 'iisda@buladmin.test']);
+  const status = await api('GET', '/api/admin/iisda/status', { as: 'plain' });
+  assert.equal(status.status, 200);
+  assert.equal(status.data.notifyEmail, 'office@buladmin.test, iisda@buladmin.test');
+  assert.deepEqual(status.data.linked.map((x) => [x.serviceName, x.number, !!x.change]), [['Скица', 360, true]]);
 });

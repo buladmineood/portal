@@ -3,11 +3,12 @@ import {
   field, identityFields,
   loginLabel, markClean, markDirty, mount, mountShell, pageHead, thread, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill,
   timeAgo, toast, uploadFile,
-} from './core.js?v=1e9a7e8a1c';
+} from './core.js?v=ad280c871b';
 import {
   dashboardExtras, replyPicker, requestPanels, viewReplies, viewServices, viewTemplates,
-} from './admin-extras.js?v=1e9a7e8a1c';
-import { orgSettingsCard, viewCategories, viewDiscounts } from './admin-catalog.js?v=1e9a7e8a1c';
+} from './admin-extras.js?v=ad280c871b';
+import { orgSettingsCard, viewCategories, viewDiscounts } from './admin-catalog.js?v=ad280c871b';
+import { viewIisda } from './admin-iisda.js?v=ad280c871b';
 
 let shell;
 let main;
@@ -1402,6 +1403,7 @@ async function route() {
     else if (path === '/templates') await viewTemplates(page, { isAdmin: isAdmin() });
     else if (path === '/replies') await viewReplies(page, { isAdmin: isAdmin() });
     else if (path === '/services') await viewServices(page, { isAdmin: isAdmin() });
+    else if (path === '/iisda') await viewIisda(page);
     else if (path === '/categories') await viewCategories(page, { isAdmin: isAdmin() });
     else if (path === '/discounts') await viewDiscounts(page, { isAdmin: isAdmin() });
     else if (path === '/me') viewMe();
@@ -1452,7 +1454,7 @@ async function liveTick() {
   if (arrivals.length) toast(arrivals.length === 1 ? `Нова заявка: ${arrivals[0].service}` : `Нови заявки: ${arrivals.length}`);
 
   const changed = url ? detailChanged : overviewChanged;
-  if (!changed || ['/me', '/registers', '/templates', '/replies', '/services'].includes(path)) return; // не изтрива въведеното и резултатите от справката
+  if (!changed || ['/me', '/registers', '/templates', '/replies', '/services', '/iisda'].includes(path)) return; // не изтрива въведеното и резултатите от справката
   if (canRefreshNow()) await rerender();
   else showUpdateBar(rerender);
 }
@@ -1480,6 +1482,7 @@ async function init() {
       { key: 'registers', href: '#/registers', label: 'Регистри', icon: 'search', match: /^\/registers$/ },
       { key: 'changes', href: '#/changes', label: 'Промени', icon: 'check', match: /^\/changes$/ },
       { key: 'services', href: '#/services', label: 'Услуги', icon: 'briefcase', match: /^\/services$/ },
+      { key: 'iisda', href: '#/iisda', label: 'Адм. регистър', icon: 'building', match: /^\/iisda$/ },
       { key: 'categories', href: '#/categories', label: 'Категории', icon: 'grid', match: /^\/categories$/ },
       { key: 'discounts', href: '#/discounts', label: 'Отстъпки', icon: 'tag', match: /^\/discounts$/ },
       { key: 'templates', href: '#/templates', label: 'Бланки', icon: 'doc', match: /^\/templates$/ },

@@ -1,4 +1,4 @@
-import { api, contactFields, fatal, formValues, h, identityFields, mount, showError, showFieldErrors } from './core.js?v=1e9a7e8a1c';
+import { api, contactFields, fatal, formValues, h, identityFields, mount, showError, showFieldErrors } from './core.js?v=ad280c871b';
 
 // Ако човекът е дошъл от каталога, след регистрацията продължава от същата услуга.
 const nextParam = new URLSearchParams(location.search).get('next') || '';

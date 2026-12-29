@@ -3,11 +3,11 @@ import {
   fillField, icon, identityFields, isShown, registerLookup, thread, TRACK, uploadFile,
   loginLabel, markClean, mount, mountShell, pageHead, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill, timeAgo,
   toast, tracker,
-} from './core.js?v=1e9a7e8a1c';
+} from './core.js?v=ad280c871b';
 import {
   pickFromVault, viewCompanies, viewCompany, viewDocuments, viewInvite,
-} from './moi.js?v=1e9a7e8a1c';
-import { clientCards, eur } from './request-extras.js?v=1e9a7e8a1c';
+} from './moi.js?v=ad280c871b';
+import { clientCards, eur } from './request-extras.js?v=ad280c871b';
 
 let main;
 let shell;

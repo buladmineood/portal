@@ -1,7 +1,7 @@
 // Раздел „Адм. регистър“ в конструктора на услуги: търсене в Административния регистър (ИИСДА), избор на
 // администрацията, преглед на таксите, срока и образците и попълване на услугата с тях.
 // След запазване връзката остава и всяка нощ проверяваме за промени; откритите се приемат или пренебрегват тук.
-import { api, formatTime, h, icon, toast } from './core.js?v=1e9a7e8a1c';
+import { api, formatTime, h, icon, toast } from './core.js?v=ad280c871b';
 
 const enc = encodeURIComponent;
 const eur = (cents) => `${(Number(cents || 0) / 100).toLocaleString('bg-BG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
@@ -153,4 +153,37 @@ export function iisdaPanel({ service, isAdmin, requesterMissing = [], fill, setL
       h('div', { class: 'row iisda-search' }, q, h('button', { class: 'btn btn--small', type: 'button', onclick: search }, 'Търсете'))),
     status, results, detail);
   return root;
+}
+
+// Страницата „Адм. регистър“ от менюто: състоянието на връзката, свързаните услуги с промените им и търсене в регистъра.
+export async function viewIisda(page) {
+  const data = await api('/admin/iisda/status');
+  const open = (id) => { sessionStorage.setItem('open-service', id); location.hash = '#/services'; };
+  const changed = data.linked.filter((x) => x.change).length;
+  const facts = h('table', { class: 'price-table' }, h('tbody', {},
+    [
+      ['Списък на услугите в регистъра', data.index ? `${data.index.count} услуги, обновен ${formatTime(new Date(data.index.at).toISOString())} (всяка седмица)` : 'още не е изтеглен; търсенето по номер работи'],
+      ['Свързани услуги от каталога', String(data.linked.length)],
+      ['Нощна проверка', 'всеки ден в 06:30, по 15 услуги на нощ'],
+      ['Известия за промени', data.notifyEmail || 'до всички администратори'],
+      ['Представяне пред регистъра', data.requesterMissing.length ? `липсва: ${data.requesterMissing.join(', ')}` : 'ЕИК, наименование и имейл са попълнени'],
+    ].map(([k, v]) => h('tr', {}, h('th', { scope: 'row' }, k), h('td', {}, v)))));
+  const linked = h('section', { class: 'card card--list' },
+    h('div', { class: 'card__head' }, h('h2', {}, 'Свързани услуги'), changed > 0 && h('span', { class: 'pill', 'data-offer': 'Изпратена' }, `${changed} с промяна`)),
+    data.linked.length
+      ? data.linked.map((x) => h('button', { class: 'builder-list__row services-admin__row', type: 'button', onclick: () => open(x.id) },
+        h('span', { class: 'builder-list__name' }, x.serviceName, h('span', { class: 'small muted' }, `№ ${x.number} · ${x.name || ''}`)),
+        h('span', { class: 'small muted services-admin__price' }, x.batchName),
+        h('span', { class: 'small muted services-admin__iisda' }, x.checkedAt ? formatTime(x.checkedAt) : ''),
+        h('span', { class: 'pill', 'data-offer': x.change ? 'Изпратена' : 'Приета' }, x.change ? 'Има промяна' : 'Без промяна')))
+      : h('p', { class: 'small muted', style: 'padding:16px' }, 'Още няма свързани услуги. Отворете услуга в „Услуги“ → раздел „Адм. регистър“, намерете я в регистъра и натиснете „Попълнете и свържете“.'));
+  const browse = iisdaPanel({ service: {}, isAdmin: false, requesterMissing: [], fill: () => {}, setLink: () => {}, onResolved: () => {} });
+  page(
+    h('header', { class: 'page-head' }, h('div', { class: 'page-head__text' }, h('h1', {}, 'Административен регистър'),
+      h('p', { class: 'muted' }, 'Връзката с регистъра на услугите на държавната администрация (ИИСДА): държавни такси, срокове и образци. Вижда се само от служителите.'))),
+    data.requesterMissing.length > 0 && h('div', { class: 'alert alert--warn', role: 'status' }, `Попълнете в „Настройки“: ${data.requesterMissing.join(', ')}. От 01.06.2027 регистърът ще отказва заявки без тях.`),
+    h('section', { class: 'card stack' }, h('h2', { class: 'card__title' }, 'Състояние'), facts),
+    linked,
+    h('section', { class: 'card stack' }, h('h2', { class: 'card__title' }, 'Търсене в регистъра'),
+      h('p', { class: 'small muted' }, 'За справка. Попълването на услуга от регистъра става в самата услуга.'), browse));
 }

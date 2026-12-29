@@ -2,9 +2,9 @@
 // Отделно: страниците „Бланки“ и „Готови отговори“ и допълненията към таблото.
 import {
   api, confirmDialog, emptyState, formatDate, formatTime, formDialog, h, icon, pageHead, showError, showFieldErrors, timeAgo, toast,
-} from './core.js?v=1e9a7e8a1c';
-import { formEditor, legacyToForm } from './admin-catalog.js?v=1e9a7e8a1c';
-import { iisdaPanel } from './admin-iisda.js?v=1e9a7e8a1c';
+} from './core.js?v=ad280c871b';
+import { formEditor, legacyToForm } from './admin-catalog.js?v=ad280c871b';
+import { iisdaPanel } from './admin-iisda.js?v=ad280c871b';
 
 const enc = encodeURIComponent;
 export const eur = (cents) => `${(Number(cents || 0) / 100).toLocaleString('bg-BG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
@@ -546,6 +546,7 @@ const slugify = (text) => String(text || '').toLowerCase().replace(/[а-яѝ]/g,
 const AVAIL_PILL = { 'Временно спряна': ['Временно спряна', 'Изпратена'], 'Не се предлага': ['Не се предлага', 'Отменена'] };
 const STATUS_PILL = { Публикувана: 'Приета', Скрита: 'Отменена', Чернова: 'Изпратена' };
 const MAX_VARIANTS = 6;
+let importRunning = false;
 const daysText = (d) => (d === 0 ? 'в деня на подаване' : `до ${d} ${d === 1 ? 'ден' : 'дни'}`);
 const centsText = (c) => (c === null || c === undefined || c === '' ? '' : amountText(c));
 // Същото като parseAmount на сървъра: само за прегледа на живо.
@@ -581,23 +582,29 @@ export async function viewServices(page, { isAdmin }) {
   const open = (e) => { current = e.row || fromBuiltIn(e.builtIn); tab = 'about'; render(); };
 
   // Внасяне на основните услуги като обикновени записи: тече само, когато администратор отвори страницата.
+  // Едно внасяне на страница: повторно отваряне на „Услуги“ по време на внасяне не пуска второ (оттам бяха двойните услуги).
   let importing = null;
   const runImport = async () => {
-    if (importing || !isAdmin || !data.builtIn.length) return;
-    importing = { done: 0, total: data.builtIn.length };
+    if (importRunning || !isAdmin || !(data.builtIn.length || data.duplicates)) return;
+    importRunning = true;
+    const cleaning = !data.builtIn.length;
+    importing = { done: 0, total: data.builtIn.length, cleaning };
     render();
     try {
-      for (let i = 0; i < 30; i++) {
+      for (let i = 0; i < 40; i++) {
         const r = await api('/admin/services/import-built-in', { method: 'POST' });
         importing.done += r.imported;
-        render();
+        if (r.removed) importing.cleaning = true;
+        if (current === null) render();
         if (!r.remaining) break;
+        if (r.busy) await new Promise((res) => setTimeout(res, 3000));
       }
       Object.assign(data, await api('/admin/services'));
-      toast('Основните услуги са внесени в каталога и вече се редактират като всички останали.');
+      toast(importing.cleaning && !importing.done ? 'Повторените услуги са премахнати.' : 'Основните услуги са внесени в каталога и вече се редактират като всички останали.');
     } catch (err) { toast(err.message, 'error'); }
     importing = null;
-    render();
+    importRunning = false;
+    if (current === null) render();
   };
   let filter = 'all';
   const FILTERS = [
@@ -662,7 +669,7 @@ export async function viewServices(page, { isAdmin }) {
     page(
       pageHead('Услуги', 'Каталогът, който виждат клиентите: описание, цени и държавни такси, варианти, формуляр, връзка с Административния регистър. Промените се виждат в портала до минута.',
         isAdmin && h('button', { class: 'btn btn--small', type: 'button', onclick: () => { current = blank(); tab = 'about'; render(); } }, icon('plus', 16), 'Нова услуга')),
-      importing && h('div', { class: 'alert alert--info', role: 'status' }, `Внасяме основните услуги в каталога: ${importing.done} от ${importing.total}…`),
+      importing && h('div', { class: 'alert alert--info', role: 'status' }, importing.total ? `Внасяме основните услуги в каталога: ${importing.done} от ${importing.total}…` : 'Премахваме повторените услуги…'),
       !importing && data.builtIn.length > 0 && !isAdmin && h('div', { class: 'alert alert--info', role: 'status' }, `${data.builtIn.length} основни услуги още идват от кода на портала. Ще се внесат в каталога, когато администратор отвори тази страница.`),
       data.iisda?.requesterMissing?.length > 0 && isAdmin && h('div', { class: 'alert alert--warn', role: 'status' },
         `За Административния регистър попълнете в „Настройки“: ${data.iisda.requesterMissing.join(', ')}. От 01.06.2027 регистърът ще отказва заявки без тях.`),
@@ -945,6 +952,13 @@ export async function viewServices(page, { isAdmin }) {
         h('span', { class: 'pill', 'data-offer': STATUS_PILL[st] }, st === 'Основна' ? 'Основна, видима' : st)),
       form);
   };
+  // Отваряне на конкретна услуга от друга страница (например „Адм. регистър“).
+  const wanted = sessionStorage.getItem('open-service');
+  if (wanted) {
+    sessionStorage.removeItem('open-service');
+    const e = entries().find((x) => x.row?.id === wanted);
+    if (e) { current = e.row; tab = 'iisda'; }
+  }
   render();
   runImport();
 }
