@@ -3,8 +3,11 @@ import {
   fillField, icon, identityFields, isShown, registerLookup, uploadFile,
   loginLabel, markClean, mount, mountShell, pageHead, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill, timeAgo,
   toast, tracker,
-} from './core.js?v=5b6b45222f';
-import { clientCards } from './request-extras.js?v=5b6b45222f';
+} from './core.js?v=789b87c9f1';
+import {
+  pickFromVault, viewCompanies, viewCompany, viewDocuments, viewInvite,
+} from './moi.js?v=789b87c9f1';
+import { clientCards, eur } from './request-extras.js?v=789b87c9f1';
 
 let main;
 let state;
@@ -218,7 +221,15 @@ function viewNew() {
   // По-старо API не връща формите; тогава всички услуги се заявяват със свободно описание.
   const { forms = {}, serviceForms = {} } = state.meta;
   const c = state.client;
-  const catalog = state.meta.catalog.filter((category) => !category.companyOnly || isCompany(c));
+  const info = state.meta.serviceInfo || {};
+  // Услугите от конструктора могат да са само за единия вид лице.
+  const allowed = (service) => !info[service] || info[service].personTypes.includes(c.personType);
+  const catalog = state.meta.catalog
+    .filter((category) => !category.companyOnly || isCompany(c))
+    .map((category) => ({ ...category, services: category.services.filter(allowed) }))
+    .filter((category) => category.services.length);
+  const priceLine = (service) => (info[service]?.feeCents ? `от ${eur(info[service].feeCents)}` : '');
+  let query = '';
   const draft = { category: null, service: '', details: '', identityNumber: '', form: null, peopleInformed: false };
   let step = 1;
 
@@ -239,7 +250,39 @@ function viewNew() {
     }, icon('back', 18), 'Назад');
 
     if (step === 1) {
-      page(head, steps(), h('div', { class: 'option-grid' }, catalog.map((category) =>
+      const results = h('div', { class: 'option-list', hidden: true });
+      const grid = h('div', { class: 'option-grid' });
+      const search = h('input', {
+        type: 'search', id: 'f-search', value: query, placeholder: 'Търсете услуга, например скица или винетка', autocomplete: 'off',
+        oninput: () => { query = search.value; showResults(); },
+      });
+      const pick = (category, service) => {
+        draft.category = category;
+        if (draft.service !== service) draft.form = null;
+        draft.service = service;
+        step = 3;
+        render();
+      };
+      const showResults = () => {
+        const q = norm(query.trim());
+        results.hidden = !q;
+        grid.hidden = !!q;
+        if (!q) return;
+        const found = catalog.flatMap((category) => category.services
+          .filter((service) => norm(service).includes(q) || norm(category.name).includes(q) || norm(info[service]?.description).includes(q))
+          .map((service) => ({ category, service })));
+        results.replaceChildren(...(found.length
+          ? found.slice(0, 30).map(({ category, service }) => h('button', { class: 'option option--row', type: 'button', onclick: () => pick(category, service) },
+            h('span', {}, h('span', { class: 'option__title' }, service), h('span', { class: 'option__text' }, [category.name, priceLine(service)].filter(Boolean).join(' · '))),
+            icon('arrow', 18)))
+          : [h('p', { class: 'muted' }, 'Не намерихме такава услуга. Изберете най-близката категория или ни пишете.')]));
+      };
+      queueMicrotask(showResults);
+      page(head, steps(),
+        h('div', { class: 'field' }, h('label', { for: 'f-search', class: 'sr-only' }, 'Търсене на услуга'), search),
+        results,
+        grid);
+      grid.append(...catalog.map((category) =>
         h('button', {
           class: 'option', type: 'button',
           onclick: () => {
@@ -251,7 +294,7 @@ function viewNew() {
         },
           h('span', { class: 'option__icon' }, icon(CATEGORY_ICONS[category.name] || 'doc', 22)),
           h('span', { class: 'option__title' }, category.name),
-          h('span', { class: 'option__text' }, category.services.slice(0, 2).join(', '))))));
+          h('span', { class: 'option__text' }, category.services.slice(0, 2).join(', ')))));
       return;
     }
     if (step === 2) {
@@ -266,7 +309,9 @@ function viewNew() {
               step = 3;
               render();
             },
-          }, h('span', { class: 'option__title' }, service), icon('arrow', 18)))),
+          }, h('span', {}, h('span', { class: 'option__title' }, service),
+            (info[service]?.description || priceLine(service)) && h('span', { class: 'option__text' }, [info[service]?.description, priceLine(service)].filter(Boolean).join(' · '))),
+          icon('arrow', 18)))),
         h('div', {}, back(1)));
       return;
     }
@@ -277,14 +322,43 @@ function viewNew() {
       renderDeclaration(head, back, alert, definition);
       return;
     }
-    const needsIdentity = draft.category.requiresIdentity && !hasIdentity(c);
+    const custom = info[draft.service];
+    const needsIdentity = (custom ? custom.requiresIdentity : draft.category.requiresIdentity) && !hasIdentity(c);
+    draft.fields ??= {};
+    // Заявка от името на фирма от „Моите фирми“: показва се само ако има такива.
+    const companyBox = h('div');
+    api('/companies').then(({ companies }) => {
+      const usable = companies.filter((x) => x.role !== 'Само преглед');
+      if (!usable.length || !companyBox.isConnected) return;
+      companyBox.append(h('div', { class: 'field' },
+        h('label', { for: 'f-companyId' }, 'От името на фирма', h('span', { class: 'field__hint' }, ' (по желание)')),
+        h('select', { id: 'f-companyId', name: 'companyId' }, h('option', { value: '' }, 'Не, за мен'),
+          usable.map((x) => h('option', { value: x.id, selected: draft.companyId === x.id }, `${x.companyName}, ЕИК ${x.eik}`)))));
+    }).catch(() => {});
+    const customFields = (custom?.fields || []).map((f) => {
+      const id = `f-fields.${f.name}`;
+      const common = { id, name: `fields.${f.name}`, required: f.required };
+      let control;
+      if (f.type === 'textarea') control = h('textarea', { ...common, maxlength: 2000 }, draft.fields[f.name] || '');
+      else if (f.type === 'select') control = h('select', common, h('option', { value: '' }, 'Изберете'), f.options.map((o) => h('option', { value: o, selected: draft.fields[f.name] === o }, o)));
+      else control = h('input', { ...common, type: f.type === 'date' ? 'date' : 'text', inputmode: f.type === 'number' ? 'decimal' : undefined, value: draft.fields[f.name] || '', maxlength: 300 });
+      return h('div', { class: 'field' },
+        h('label', { for: id }, f.label, !f.required && h('span', { class: 'field__hint' }, ' (по желание)')),
+        control,
+        f.hint && h('p', { class: 'small muted' }, f.hint));
+    });
     const submit = h('button', { class: 'btn', type: 'submit' }, icon('send', 18), 'Изпратете заявката');
     const form = h('form', { class: 'form', novalidate: true },
       h('input', { type: 'hidden', name: 'serviceCategory', value: draft.category.name }),
       h('input', { type: 'hidden', name: 'service', value: draft.service }),
       h('div', { class: 'summary' },
         h('span', { class: 'option__icon' }, icon(CATEGORY_ICONS[draft.category.name] || 'doc', 22)),
-        h('div', {}, h('strong', {}, draft.service), h('p', { class: 'muted small' }, draft.category.name))),
+        h('div', {}, h('strong', {}, draft.service), h('p', { class: 'muted small' }, [draft.category.name, priceLine(draft.service)].filter(Boolean).join(' · ')))),
+      custom?.description && h('p', {}, custom.description),
+      custom?.checklist.length > 0 && h('div', { class: 'alert alert--info small' }, h('strong', {}, 'Подгответе: '), custom.checklist.join(', ')),
+      custom?.legalDays && h('p', { class: 'small muted' }, `Срокът на институцията обикновено е до ${custom.legalDays} дни.`),
+      companyBox,
+      customFields,
       needsIdentity && field({
         name: 'identityNumber',
         label: isCompany(c) ? 'ЕГН или ЛНЧ на представляващия' : 'ЕГН или ЛНЧ',
@@ -292,7 +366,7 @@ function viewNew() {
         value: draft.identityNumber, inputmode: 'numeric', autocomplete: 'off', maxlength: 10, placeholder: '10 цифри',
       }),
       h('div', { class: 'field' },
-        h('label', { for: 'f-details' }, 'Какво трябва да се свърши?'),
+        h('label', { for: 'f-details' }, customFields.length ? 'Бележка към БУЛАДМИН' : 'Какво трябва да се свърши?', customFields.length > 0 && h('span', { class: 'field__hint' }, ' (по желание)')),
         h('textarea', {
           id: 'f-details', name: 'details', maxlength: 4000, value: draft.details,
           placeholder: 'Например: нужна ми е актуална скица на апартамент в София.',
@@ -306,9 +380,15 @@ function viewNew() {
       const values = formValues(form);
       draft.details = values.details;
       draft.identityNumber = values.identityNumber || '';
+      draft.companyId = values.companyId || '';
+      const fields = {};
+      for (const [key, value] of Object.entries(values)) if (key.startsWith('fields.')) fields[key.slice(7)] = value;
+      draft.fields = fields;
+      const body = Object.fromEntries(Object.entries(values).filter(([key]) => !key.startsWith('fields.')));
+      if (custom?.fields.length) body.fields = fields;
       submit.disabled = true;
       try {
-        const { request } = await api('/requests', { method: 'POST', body: values });
+        const { request } = await api('/requests', { method: 'POST', body });
         state.me = await api('/me');
         state.client = state.me.client;
         toast('Заявката е изпратена.');
@@ -457,7 +537,11 @@ function documentsSection(requestId, documents, files) {
       zone.classList.remove('is-over');
       send(event.dataTransfer.files);
     });
-    return h('div', { class: 'stack-tight' }, input, zone, status);
+    const fromVault = h('button', {
+      class: 'link-btn small', type: 'button',
+      onclick: async () => { if (await pickFromVault(requestId, doc.id)) { toast('Документът е приложен.'); await reload(); } },
+    }, 'Изберете от „Моите документи“');
+    return h('div', { class: 'stack-tight' }, input, zone, fromVault, status);
   };
 
   const submit = h('button', {
@@ -683,10 +767,15 @@ async function route() {
   const hash = location.hash.replace(/^#/, '') || '/';
   try {
     const m = hash.match(/^\/r\/([\w-]+)$/);
+    let m2;
     if (m) await viewRequest(m[1]);
     else if (hash === '/new') viewNew();
     else if (hash === '/profile') await viewProfile();
     else if (hash === '/privacy') await viewPrivacy();
+    else if (hash === '/documents') await viewDocuments(page);
+    else if (hash === '/companies') await viewCompanies(page);
+    else if ((m2 = hash.match(/^\/companies\/([\w-]+)$/))) await viewCompany(page, m2[1]);
+    else if ((m2 = hash.match(/^\/invite\/([\w-]+)$/))) viewInvite(page, m2[1]);
     else await viewHome();
   } catch (err) {
     if (err.status === 401) return location.replace('/');
@@ -744,6 +833,8 @@ async function init() {
     nav: () => [
       { key: 'home', href: '#/', label: 'Заявки', icon: 'inbox', match: /^\/(r\/.*)?$/ },
       { key: 'new', href: '#/new', label: 'Нова заявка', icon: 'plus', match: /^\/new$/ },
+      { key: 'documents', href: '#/documents', label: 'Моите документи', icon: 'doc', match: /^\/documents$/ },
+      { key: 'companies', href: '#/companies', label: 'Моите фирми', icon: 'building', match: /^\/(companies|invite)(\/.*)?$/ },
       { key: 'profile', href: '#/profile', label: 'Моите данни', icon: 'user', match: /^\/profile$/ },
       { key: 'privacy', href: '#/privacy', label: 'Лични данни', icon: 'shield', match: /^\/privacy$/ },
     ],

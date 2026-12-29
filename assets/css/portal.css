@@ -375,7 +375,7 @@ a { color: var(--navy); }
 @media (max-width: 600px) { .form__grid { grid-template-columns: minmax(0, 1fr); } }
 .field label, .field legend { display: block; margin-bottom: 6px; font-size: .93rem; font-weight: 600; padding: 0; }
 .field__hint { font-weight: 400; color: var(--ink-2); }
-.field input[type="text"], .field input[type="email"], .field input[type="tel"], .field select, .field textarea {
+.field input[type="text"], .field input[type="email"], .field input[type="tel"], .field input[type="search"], .field input[type="number"], .field input:not([type]), .field select, .field textarea {
   width: 100%; min-height: 44px; padding: 9px 12px;
   border: 1px solid var(--field-line); border-radius: 8px; background: var(--paper); color: var(--ink);
   font: inherit;
@@ -721,4 +721,6 @@ fieldset.stack-tight > legend, fieldset > legend { font-weight: 600; margin-bott
 .error-text { color: var(--error); }
 .compact-row[aria-current="true"] { background: var(--tint); }
 .doc__head a { display: inline-flex; align-items: center; gap: 6px; }
-.doc .check { display: flex; gap: 10px; align-items: flex-start; }
+label.check { display: inline-flex; gap: 10px; align-items: flex-start; }
+.field label.check { display: grid; }
+.alert--info { color: var(--info-ink); background: var(--info-bg); border-color: var(--info-line); }
