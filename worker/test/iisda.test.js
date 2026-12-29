@@ -298,3 +298,80 @@ test('ИИСДА: няколко администрации, всяка със �
   assert.equal(meta.serviceInfo['Удостоверение от общината'].variants.length, 4);
   assert.ok(!JSON.stringify(meta.serviceInfo['Удостоверение от общината']).includes('0000000600'));
 });
+
+test('ИИСДА: всички администрации (над 10) — таблица в KV, клиентът избира от списък, нощна проверка на части', async () => {
+  const { store } = setup();
+  const all = Array.from({ length: 12 }, (_, i) => String(601 + i).padStart(10, '0'));
+  const fees = Object.fromEntries(all.map((b, i) => [b, String(10 + i)]));
+  const nameOf = (b) => `Община ${Number(b)}`;
+  const fetchImpl = async (url, init = {}) => {
+    const op = (/action="([^"]+)"/.exec(init.headers?.['content-type'] || '')?.[1] || '').split('/').pop();
+    if (op === 'SearchBatchesForAdmService') return new Response(envelope(op, `<SearchBatchesForAdmServiceResult ServiceNumber="2016" ServiceStatus="Registered">${all.map((b) => `<BatchIdentNumber>${b}</BatchIdentNumber>`).join('')}</SearchBatchesForAdmServiceResult>`));
+    if (op === 'SearchBatchesIdentificationInfo') return new Response(`<r>${all.map((b) => `<BatchIdentificationInfoType IdentificationNumber="${b}" Name="${nameOf(b)}" Status="Active"/>`).join('')}</r>`);
+    if (op === 'SearchAdmServiceMainData') return new Response(mainData);
+    if (op === 'SearchAdmServices') {
+      const b = /<batchIdentificationNumber>(\d+)</.exec(init.body)[1];
+      return new Response(details(fees[b]).replace(/BatchName="[^"]*"/, `BatchName="${nameOf(b)}"`));
+    }
+    return new Response('', { status: 404 });
+  };
+  const clock = { t: Date.parse('2026-12-01T09:00:00Z') };
+  const app = createApp({ env, store, fetchImpl, now: () => new Date(clock.t), fetchShell: async () => SHELL });
+  const users = {
+    op: { sub: 'operator:op@bulmail.eu', provider: 'operator', principalId: 'op@bulmail.eu', ver: '0' },
+    alice: { sub: 'google:alice', provider: 'google', email: 'alice@example.com' },
+  };
+  const call = async (method, path, body, as = 'op') => {
+    const headers = as ? { cookie: `${SESSION_COOKIE}=${await signToken(users[as], env.SESSION_SECRET, 3600, clock.t)}` } : {};
+    if (method !== 'GET') headers.origin = ORIGIN;
+    if (body) headers['content-type'] = 'application/json';
+    const res = await app(new Request(`${ORIGIN}${path}`, { method, headers, body: body && JSON.stringify(body) }));
+    return { status: res.status, data: await res.json() };
+  };
+  // Зареждане на части: до 20 наведнъж.
+  assert.equal((await call('GET', `/api/admin/iisda/services/2016/compare?rows=1&batches=${Array(21).fill('601').join(',')}`)).status, 422);
+  const chunk = await call('GET', `/api/admin/iisda/services/2016/compare?rows=1&batches=${all.map(Number).join(',')}`);
+  assert.equal(chunk.status, 200, JSON.stringify(chunk.data));
+  assert.equal(chunk.data.rows.length, 12);
+  assert.deepEqual(chunk.data.rows[0].f, [511, 2045, null]);
+  assert.match(chunk.data.stage, /^[0-9a-f]{8}$/);
+
+  const created = await call('POST', '/api/admin/services', { serviceName: 'Удостоверение за наследници', serviceCategory: 'Имоти', serviceStatus: 'Публикувана', fee: '30,00', variants: [], iisda: { number: 2016, batches: all, stages: [chunk.data.stage, '../x'] } });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const link = created.data.service.iisdaLink;
+  assert.equal(link.mode, 'table');
+  assert.equal(link.count, 12);
+  assert.ok(JSON.stringify(link).length < 600);
+
+  const meta = await (await app(new Request(`${ORIGIN}/api/meta`))).json();
+  const info = meta.serviceInfo['Удостоверение за наследници'];
+  assert.equal(info.officeCount, 12);
+  assert.ok(!JSON.stringify(info).includes(link.table));
+  const offices = await call('GET', `/api/catalog/offices?service=${encodeURIComponent('Удостоверение за наследници')}`, null, null);
+  assert.equal(offices.status, 200);
+  assert.equal(offices.data.offices.length, 12);
+  const o605 = offices.data.offices.find((o) => o.name === 'Община 605');
+  assert.deepEqual(o605.tiers.map((t) => [t.tier, t.stateFeeCents, t.days]), [['normal', 716, 7], ['fast', 2045, 3]]);
+
+  await call('POST', '/api/register', { kind: 'individual', firstName: 'Алис', lastName: 'Иванова', phone: '+359 888 123 456', contactEmail: 'alice@example.com', city: 'София', address: 'ул. Първа 1', consent: true }, 'alice');
+  const none = await call('POST', '/api/requests', { serviceCategory: 'Имоти', service: 'Удостоверение за наследници', details: 'За баба ми.' }, 'alice');
+  assert.equal(none.status, 422);
+  assert.ok(none.data.error.fields.office);
+  const ok = await call('POST', '/api/requests', { serviceCategory: 'Имоти', service: 'Удостоверение за наследници', details: 'За баба ми.', office: o605.batch, tier: 'fast' }, 'alice');
+  assert.equal(ok.status, 201, JSON.stringify(ok.data));
+  assert.match(ok.data.request.details, /^Администрация: Община 605, бърза — държавна такса 20,45 €, срок 3 дни\nЗа баба ми\.$/);
+
+  // Нощна проверка: промяна при една община; таблицата се проверява изцяло (12 < 120 на нощ).
+  fees['0000000607'] = '50';
+  const run = await app.iisdaDaily();
+  assert.equal(run.iisdaChanged, 1);
+  const row = (await call('GET', '/api/admin/services')).data.services.find((s) => s.serviceName === 'Удостоверение за наследници');
+  assert.deepEqual(row.iisdaLink.change.changes.map((c) => c.label), ['Община 607: Такса (обикновена)']);
+  const again = await app.iisdaDaily();
+  assert.equal(again.iisdaChanged, 0); // същата промяна не се съобщава втори път
+  const accepted = await call('POST', `/api/admin/services/${row.id}/iisda`, { apply: true });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
+  assert.equal(accepted.data.service.iisdaLink.change, null);
+  const after = await call('GET', `/api/catalog/offices?service=${encodeURIComponent('Удостоверение за наследници')}`, null, null);
+  assert.equal(after.data.offices.find((o) => o.name === 'Община 607').tiers[0].stateFeeCents, 2556);
+});

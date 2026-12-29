@@ -2,9 +2,9 @@
 // Отделно: страниците „Бланки“ и „Готови отговори“ и допълненията към таблото.
 import {
   api, confirmDialog, emptyState, formatDate, formatTime, formDialog, h, icon, pageHead, showError, showFieldErrors, timeAgo, toast,
-} from './core.js?v=315cb5f69b';
-import { formEditor, legacyToForm } from './admin-catalog.js?v=315cb5f69b';
-import { iisdaPanel, requesterAlert } from './admin-iisda.js?v=315cb5f69b';
+} from './core.js?v=818fa4d151';
+import { formEditor, legacyToForm } from './admin-catalog.js?v=818fa4d151';
+import { iisdaPanel, requesterAlert } from './admin-iisda.js?v=818fa4d151';
 
 const enc = encodeURIComponent;
 export const eur = (cents) => `${(Number(cents || 0) / 100).toLocaleString('bg-BG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
@@ -39,10 +39,13 @@ function catalogLines(service) {
   const label = /^Вариант: (.+)$/m.exec(service.details || '')?.[1];
   const variant = (info.variants || []).find((v) => v.label === label);
   const fee = variant?.feeCents ?? info.feeCents;
-  const stateFee = variant?.stateFeeCents ?? info.stateFeeCents;
+  // Избрана администрация от списъка: таксата ѝ е записана в заявката.
+  const office = /^Администрация: (.+?) — (?:държавна такса ([\d ]+),(\d{2}) €|(без държавна такса))/m.exec(service.details || '');
+  const officeFee = office ? (office[4] ? 0 : office[2] ? Number(office[2].replace(/\s/g, '')) * 100 + Number(office[3]) : null) : undefined;
+  const stateFee = officeFee !== undefined ? officeFee : variant?.stateFeeCents ?? info.stateFeeCents;
   const lines = [['Възнаграждение на БУЛАДМИН', fee === null || fee === undefined ? '' : amountText(fee), false]];
   if (stateFee !== 0) lines.push(['Държавна такса', stateFee === null || stateFee === undefined ? '' : amountText(stateFee), true]);
-  const note = [variant && `Вариант „${variant.label}“.`, info.stateFeeNote && `Държавна такса: ${info.stateFeeNote}.`, stateFee === 0 && 'Държавна такса не се дължи.'].filter(Boolean).join(' ');
+  const note = [variant && `Вариант „${variant.label}“.`, office && `Администрация: ${office[1]}.`, info.stateFeeNote && `Държавна такса: ${info.stateFeeNote}.`, stateFee === 0 && 'Държавна такса не се дължи.'].filter(Boolean).join(' ');
   // Пакет: по ред за всяко нещо, което клиентът е отбелязал като нужно.
   const need = [...String(service.details || '').matchAll(/^— Нужно: (.+)$/gm)].map((m) => m[1].trim());
   const items = (info.packageItems || []).filter((x) => need.includes(x.label));

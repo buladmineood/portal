@@ -22,8 +22,10 @@ const BATCHES_KEY = 'iisda:batches';
 const INDEX_MAX_AGE = 7 * 24 * 3600 * 1000;
 const BATCHES_MAX_AGE = 24 * 3600 * 1000;
 const MAX_RESULTS = 25;
-export const DAILY_CHECKS = 20; // проверки на администрация за една нощ
-export const MAX_OFFICES = 10; // администрации към една услуга
+export const DAILY_CHECKS = 40; // проверки на администрация за една нощ (под 50 заявки навън за едно изпълнение)
+export const VARIANT_OFFICES = 10; // до толкова администрации всяка е вариант с цена на БУЛАДМИН; над това клиентът избира от списък
+export const MAX_OFFICES = 500; // администрации към една услуга (общинските услуги са около 265)
+export const CHUNK_OFFICES = 20; // администрации в едно зареждане на таксите
 
 export const METHODS = {
   VerballyAtDesk: 'устно на гише', ApplicationAtDesk: 'със заявление на гише', ApplicationByMail: 'по пощата',
@@ -225,9 +227,34 @@ export function combined(list) {
   return { ...base, stateFeeCents: null, stateFeeNote: 'според избраната администрация', legalDays: null, variants: variants.slice(0, 30) };
 }
 
+// Много администрации: таблицата с таксите е в KV (не се побира в записа), записът пази само ключа.
+export const isTable = (link) => link?.mode === 'table';
+// Ред от таблицата: f — такси обикновена/бърза/експресна в евроцентове, d — срокове в дни, s — какво следим за промени.
+export function officeRow(d) {
+  const p = d.payment || {};
+  const days = termDays(d.grantTerm);
+  const k = p.kind === 'Free' ? 'free' : p.computed || !p.kind ? 'computed' : '';
+  const f = k === 'free' ? [0, null, null] : k === 'computed' ? [null, null, null] : [p.normalCents ?? null, p.fastCents ?? null, p.expressCents ?? null];
+  return { b: d.batch, n: officeLabel(d.batchName), url: d.url || '', k, cur: p.currency || '', f, d: [days.normal ?? null, days.fast ?? null, days.express ?? null], s: snapshot(d) };
+}
+// Изборите за клиента: администрацията и скоростите, които тя предлага.
+const TIER_KEYS = ['normal', 'fast', 'express'];
+export function officeChoices(rows) {
+  return rows.map((r) => ({
+    batch: r.b, name: r.n,
+    tiers: TIER_KEYS.map((tier, i) => ({ tier, stateFeeCents: r.f[i], days: r.d[i] }))
+      .filter((t, i) => i === 0 || t.stateFeeCents !== null),
+  })).sort((a, b) => a.name.localeCompare(b.name, 'bg'));
+}
+// Предложение за услуга със списък от администрации: таксата и срокът са според избора на клиента.
+export function tableSuggestion(first, count) {
+  const base = suggestion(first);
+  return { ...base, stateFeeCents: null, stateFeeNote: 'според избраната администрация', legalDays: null, variants: [], offices: count };
+}
+
 // Свързаните администрации от записа (и от стария вид с една администрация).
 export function officesOf(link) {
-  if (!link) return [];
+  if (!link || isTable(link)) return [];
   if (Array.isArray(link.offices)) return link.offices;
   return link.batch ? [{ batch: link.batch, batchName: link.batchName, uic: link.uic, url: link.url, eAddress: link.eAddress, documents: link.documents || [], snapshot: link.snapshot }] : [];
 }
@@ -273,7 +300,7 @@ export function createIisda({ env = {}, fetchImpl = (...a) => fetch(...a), now =
     if (v) memory.set(key, v);
     return v;
   };
-  const kvPut = async (key, value) => { memory.set(key, value); if (kv) await kv.put(key, JSON.stringify(value)); };
+  const kvPut = async (key, value, opts) => { memory.set(key, value); if (kv) await kv.put(key, JSON.stringify(value), opts); };
 
   async function call(target, op, inner, { timeout = 25000, raw = false } = {}) {
     const action = `${target.ns}/${target.iface}/${op}`;
@@ -325,6 +352,47 @@ export function createIisda({ env = {}, fetchImpl = (...a) => fetch(...a), now =
     const d = parseDetails(xml);
     return d ? { ...d, batch: ident(batch) } : null;
   }
+
+  // Редовете за много администрации. Зареждат се на части (CHUNK_OFFICES) и се пазят за час,
+  // за да не се питат отново при запазването на услугата.
+  const rowCache = globalThis.caches?.default || null;
+  const rowKey = (number, batch) => `https://iisda.cache/row/${num(number)}/${ident(batch)}`;
+  async function officeRows(number, list, { fresh = false } = {}) {
+    const out = new Array(list.length).fill(null);
+    const todo = [];
+    for (let i = 0; i < list.length; i++) {
+      const key = rowKey(number, list[i]);
+      const m = fresh ? null : memory.get(key);
+      let hit = m && now().getTime() - m.at < 3600000 ? m.row : null;
+      if (!hit && !fresh && rowCache) {
+        const res = await rowCache.match(key).catch(() => null);
+        if (res) hit = await res.json().catch(() => null);
+      }
+      if (hit) out[i] = hit; else todo.push(i);
+    }
+    // По няколко едновременно, за да не претоварим регистъра.
+    for (let k = 0; k < todo.length; k += 6) {
+      await Promise.all(todo.slice(k, k + 6).map(async (i) => {
+        const d = await details(list[i], number);
+        const row = d ? officeRow(d) : { b: ident(list[i]), missing: true };
+        out[i] = row;
+        const key = rowKey(number, list[i]);
+        memory.set(key, { at: now().getTime(), row });
+        if (rowCache) await rowCache.put(key, new Response(JSON.stringify(row), { headers: { 'cache-control': 'max-age=3600', 'content-type': 'application/json' } })).catch(() => {});
+      }));
+    }
+    return out;
+  }
+  // Заредената част се пази за час под кратък ключ: при запазването се събира от тях, без нови заявки към регистъра.
+  const stageKey = (number, id) => `iisda:stage:${num(number)}:${id}`;
+  async function stageRows(number, rows) {
+    const id = crypto.randomUUID().slice(0, 8);
+    await kvPut(stageKey(number, id), { rows }, { expirationTtl: 3600 });
+    return id;
+  }
+  const tableKey = (id) => `iisda:table:${id}`;
+  const readTable = async (id) => (id ? (await kvGet(tableKey(id)))?.rows || [] : []);
+  const saveTable = async (id, rows) => kvPut(tableKey(id), { at: now().getTime(), rows });
 
   // Имената на администрациите (около 1100, бързо): кешират се за денонощие.
   async function batches() {
@@ -418,14 +486,31 @@ export function createIisda({ env = {}, fetchImpl = (...a) => fetch(...a), now =
 
   // Запис за свързване на услуга от каталога: какво сме видели в регистъра и кога.
   // Една или няколко администрации: batches е номер или списък от номера.
-  async function link(number, batches) {
+  async function link(number, batches, { stages = [] } = {}) {
     const list = [...new Set((Array.isArray(batches) ? batches : [batches]).map(ident))];
     if (!list.length) throw new HttpError(422, 'Изберете поне една администрация.');
     if (list.length > MAX_OFFICES) throw new HttpError(422, `Изберете до ${MAX_OFFICES} администрации.`);
+    if (list.length > VARIANT_OFFICES) return linkTable(number, list, stages);
     const found = await Promise.all(list.map((b) => details(b, number)));
     const missing = list.filter((b, i) => !found[i]);
     if (missing.length) throw new HttpError(404, missing.length === list.length ? 'Тази администрация не предоставя услугата или данните не са публикувани.' : `Няма данни за ${missing.length} от избраните администрации.`);
     return { record: linkRecord(found), details: found[0], offices: found.map((d) => ({ details: d, suggestion: suggestion(d) })), suggestion: combined(found) };
+  }
+  // Много администрации: таблицата отива в KV, записът в каталога е кратък.
+  async function linkTable(number, list, stages = []) {
+    const staged = new Map();
+    for (const id of stages.filter((x) => /^[0-9a-f]{8}$/.test(x)).slice(0, 40)) {
+      for (const r of (await kvGet(stageKey(number, id)))?.rows || []) staged.set(r.b, r);
+    }
+    // Каквото липсва (изтекло или от друго място), се пита отново.
+    const rest = list.filter((b) => !staged.has(b));
+    const fetched = rest.length ? await officeRows(number, rest) : [];
+    const rows = [...list.filter((b) => staged.has(b)).map((b) => staged.get(b)), ...fetched].filter((r) => r && !r.missing);
+    if (!rows.length) throw new HttpError(404, 'Избраните администрации не предоставят услугата или данните не са публикувани.');
+    const id = `${num(number)}-${crypto.randomUUID().slice(0, 8)}`;
+    await saveTable(id, rows);
+    const record = { number: Number(number), mode: 'table', table: id, count: rows.length, batchName: `${rows.length} администрации`, snapshot: { name: rows[0].s.name }, checkedAt: now().toISOString(), cursor: 0, change: null };
+    return { record, rows };
   }
   // Първата администрация е и отгоре в записа (за кратките справки), а всички са в offices.
   const linkRecord = (input) => {
@@ -437,7 +522,7 @@ export function createIisda({ env = {}, fetchImpl = (...a) => fetch(...a), now =
     return { number: list[0].number, ...offices[0], offices, checkedAt: now().toISOString(), change: null };
   };
 
-  return { call, mainData, providers, details, batches, refreshIndex, index, search, service, link, linkRecord, kv: !!kv, INDEX_MAX_AGE };
+  return { call, mainData, providers, details, batches, refreshIndex, index, search, service, link, linkRecord, officeRows, stageRows, readTable, saveTable, kv: !!kv, INDEX_MAX_AGE };
 }
 
 export const shortSection = (s) => String(s || '').replace(/^Услуги, предоставяни от\s*/i, '');
