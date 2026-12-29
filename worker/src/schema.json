@@ -240,6 +240,7 @@
       { "name": "slug", "label": "Адрес (slug)", "kind": "text" },
       { "name": "seoTitle", "label": "SEO заглавие", "kind": "text" },
       { "name": "seoDescription", "label": "SEO описание", "kind": "text" },
+      { "name": "iisda", "label": "Връзка с Административния регистър (JSON)", "kind": "multiline" },
       { "name": "serviceVersion", "label": "Версия", "kind": "text" },
       { "name": "serviceStatus", "label": "Състояние", "kind": "choice", "choices": ["Чернова", "Публикувана", "Скрита"], "indexed": true },
       { "name": "updatedBy", "label": "Променил", "kind": "text" }

@@ -26,6 +26,11 @@ const env = {
   // Примерни данни за превод и за бланките; истинските се задават в wrangler.toml.
   BANK_IBAN: 'BG80BNBG96611020345678',
   BULADMIN_NAME: 'БУЛАДМИН ЕООД',
+  // Административният регистър: истинският (публичен), а списъкът му се пази в паметта вместо в KV.
+  IISDA: (() => {
+    const m = new Map();
+    return { get: async (k, type) => (m.has(k) ? (type === 'json' ? JSON.parse(m.get(k)) : m.get(k)) : null), put: async (k, v) => { m.set(k, v); } };
+  })(),
 };
 
 const at = (daysAgo) => new Date(Date.now() - daysAgo * 864e5).toISOString().replace(/\.\d+Z$/, 'Z');
@@ -70,6 +75,8 @@ const store = new MemoryStore({
   ],
 });
 const app = createApp({ env, store, fetchShell: () => readFile(join(ROOT, 'index.html'), 'utf8') });
+// DEV_IISDA=1 тегли списъка с услугите на регистъра при старт (около минута), за да работи търсенето по име.
+if (process.env.DEV_IISDA) app.iisdaDaily().then((s) => console.log('iisda', JSON.stringify(s)));
 
 const devUsers = {
   client: { sub: 'buladmin:client', provider: 'buladmin', email: 'maria@example.com', name: 'Мария Петрова' },

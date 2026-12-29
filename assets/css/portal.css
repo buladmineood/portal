@@ -1172,3 +1172,30 @@ a.cat-list__item { text-decoration: none; }
 .line-editor--fee > :nth-child(3) { grid-area: close; }
 .line-editor__fee { grid-area: fee; margin-top: -2px; }
 .fe-section > .fe-hint { width: 100%; }
+
+/* Услуги: целият каталог в администрацията и връзката с Административния регистър */
+.services-admin__head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px; }
+.services-admin__head input { width: min(360px, 100%); min-height: 40px; padding: 8px 12px; border: 1px solid var(--field-line); border-radius: var(--radius); background: var(--paper); color: var(--ink); font: inherit; }
+.services-admin__filters { padding: 0 16px 12px; }
+.services-admin__filters .chips { flex-wrap: wrap; }
+.services-admin__row { display: grid; grid-template-columns: minmax(0, 1fr) 190px 120px 150px; }
+.services-admin__row .pill { justify-self: end; }
+.services-admin__iisda { color: var(--gold-ink); font-weight: 600; }
+@media (max-width: 860px) {
+  .services-admin__row { grid-template-columns: minmax(0, 1fr) auto; }
+  .services-admin__price, .services-admin__iisda { display: none; }
+}
+.tab-dot { display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--gold); vertical-align: middle; }
+.iisda-search input { flex: 1; min-width: 220px; min-height: 40px; padding: 8px 12px; border: 1px solid var(--field-line); border-radius: var(--radius); background: var(--paper); color: var(--ink); font: inherit; }
+.iisda-results { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.iisda-results:empty { display: none; }
+.iisda-results .builder-list__row:first-child { border-top: 0; }
+.iisda-detail select { width: 100%; padding: 6px; border: 1px solid var(--field-line); border-radius: var(--radius); background: var(--paper); color: var(--ink); font: inherit; }
+.iisda-detail .stack-tight > input[type=search] { min-height: 40px; padding: 8px 12px; border: 1px solid var(--field-line); border-radius: var(--radius); font: inherit; }
+.iisda-detail details summary { cursor: pointer; font-weight: 600; }
+.iisda-changes { margin: 0; padding-left: 18px; }
+.card--soft { background: var(--tint); }
+.pre-line { white-space: pre-line; }
+.doc-links { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.doc-links li { display: flex; gap: 8px; align-items: center; }
+.iisda-detail fieldset .check { display: flex; }
