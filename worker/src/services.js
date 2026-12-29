@@ -5,7 +5,7 @@ import { HttpError } from './errors.js';
 import { parseAmount } from './blanki.js';
 import { clean } from './validate.js';
 import { FORM_KINDS, PREFILL, readFormDefinition } from './formdef.js';
-import { DAILY_CHECKS, diff, requesterHeaders, snapshot, suggestion as suggest } from './iisda.js';
+import { combined, DAILY_CHECKS, diff, officesOf, requesterHeaders, snapshot } from './iisda.js';
 
 const IMPORT_KEY = 'catalog';
 const IMPORT_CHUNK = 10;
@@ -28,7 +28,7 @@ export const PERSON_TYPES = ['Физическо лице', 'Юридическ�
 export const FIELD_TYPES = { text: 'Кратък текст', textarea: 'Дълъг текст', date: 'Дата', number: 'Число', select: 'Избор от списък' };
 const STATUSES = ['Чернова', 'Публикувана', 'Скрита'];
 const MAX_FIELDS = 20;
-const MAX_VARIANTS = 6;
+const MAX_VARIANTS = 30; // с няколко администрации всяка има свои варианти
 const CACHE_MS = 60 * 1000;
 // Полета, които не се събират през конструктора: ЕГН се иска само през профила, с маскиране и запис в историята.
 const FORBIDDEN_LABEL = /(егн|лнч|единен граждански|парола|pin|пин|cvv|карта)/i; // старият вид полета; ЕГН има свой вид във формуляра
@@ -118,7 +118,10 @@ export function mergeCatalog(base, rows, defaults = {}, imported = []) {
       catalog.push(category);
     }
     if (!category.services.includes(s.serviceName)) category.services.push(s.serviceName);
-    info[s.serviceName] = serviceInfo(s);
+    const entry = serviceInfo(s);
+    // Връзката с регистъра (номер на администрация, вид услуга) е само за служителите.
+    entry.variants = entry.variants.map(({ batch, tier, ...v }) => v);
+    info[s.serviceName] = entry;
   }
   return { catalog: catalog.filter((c) => c.services.length), info };
 }
@@ -269,7 +272,10 @@ export function createServices(deps) {
         };
         const days = v?.days === undefined || v.days === '' || v.days === null ? null : Number(v.days);
         if (days !== null && !(Number.isInteger(days) && days >= 0 && days <= 365)) errors[`variants.${i}.days`] = 'От 0 до 365 дни.';
-        return { label, feeCents: amount('fee', 'fee'), stateFeeCents: amount('stateFee', 'stateFee'), days };
+        // От Административния регистър: коя администрация и коя скорост, за да се обновява при промяна.
+        const batch = /^\d{10}$/.test(String(v?.batch || '')) ? String(v.batch) : '';
+        const tier = batch && ['normal', 'fast', 'express'].includes(v?.tier) ? v.tier : '';
+        return { label, feeCents: amount('fee', 'fee'), stateFeeCents: amount('stateFee', 'stateFee'), days, ...(batch ? { batch, tier } : {}) };
       });
       if (new Set(out.map((v) => v.label)).size !== out.length) errors.variants = 'Вариантите трябва да са с различни имена.';
       fields.variants = JSON.stringify(out);
@@ -345,9 +351,10 @@ export function createServices(deps) {
     if (!iisda) throw new HttpError(503, 'Връзката с Административния регистър не е настроена.');
     const old = parse(current?.iisda, null);
     const number = Number(body.iisda.number);
-    const batch = String(body.iisda.batch || '').padStart(10, '0');
-    if (old && old.number === number && old.batch === batch) return {};
-    const { record } = await iisda.link(number, batch);
+    const wanted = (Array.isArray(body.iisda.batches) ? body.iisda.batches : [body.iisda.batch]).map((b) => String(b || '').padStart(10, '0'));
+    const had = officesOf(old).map((o) => o.batch);
+    if (old && old.number === number && wanted.length === had.length && wanted.every((b) => had.includes(b))) return {};
+    const { record } = await iisda.link(number, wanted);
     return { iisda: JSON.stringify(record) };
   }
 
@@ -484,7 +491,7 @@ export function createServices(deps) {
       requesterMissing: requesterHeaders(company).missing,
       notifyEmail: company.notifyEmail || '',
       linked: rows.map((s) => ({ s, link: parse(s.iisda, null) })).filter((x) => x.link?.number).map(({ s, link }) => ({
-        id: s.id, serviceName: s.serviceName, serviceCategory: s.serviceCategory, number: link.number, batchName: link.batchName,
+        id: s.id, serviceName: s.serviceName, serviceCategory: s.serviceCategory, number: link.number, batchName: officesOf(link).map((o) => o.batchName).join(', '),
         name: link.snapshot?.name || '', checkedAt: link.checkedAt, change: link.change, url: link.url,
       })).sort((a, b) => (b.change ? 1 : 0) - (a.change ? 1 : 0) || a.serviceName.localeCompare(b.serviceName, 'bg')),
     });
@@ -501,6 +508,14 @@ export function createServices(deps) {
     const { details, suggestion } = await iisda.link(number, batch);
     return json({ details, suggestion });
   }
+  // Няколко администрации наведнъж: таксите на всяка и общото предложение (по един избор за всяка).
+  async function iisdaCompare(request, number) {
+    requireOperator(await requireSession(request));
+    needIisda();
+    const batches = String(new URL(request.url).searchParams.get('batches') || '').split(',').filter(Boolean);
+    const { offices, suggestion } = await iisda.link(number, batches);
+    return json({ offices, suggestion });
+  }
 
   // Промяна, открита при нощната проверка: „приемете“ обновява таксите и срока по регистъра, „пренебрегнете“ само я отбелязва.
   async function iisdaResolve(request, id) {
@@ -511,28 +526,30 @@ export function createServices(deps) {
     const link = parse(s.iisda, null);
     if (!link?.number) throw new HttpError(422, 'Услугата не е свързана с Административния регистър.');
     const body = await readBody(request);
-    const fresh = await iisda.details(link.batch, link.number).catch((err) => { if (err.status === 502) throw err; return null; });
+    const found = await Promise.all(officesOf(link).map((o) => iisda.details(o.batch, link.number).catch((err) => { if (err.status === 502) throw err; return null; })));
+    const fresh = found.filter(Boolean);
     const patch = { updatedAt: nowIso(), updatedBy: operator.fullName || operator.id };
-    if (!fresh) {
+    if (!fresh.length) {
       // Заличена услуга: остава в каталога, но вече без връзка; администраторът решава дали да я спре.
       patch.iisda = '';
     } else {
+      // Администрация, която вече не предоставя услугата, отпада от връзката.
       const record = iisda.linkRecord(fresh);
       patch.iisda = JSON.stringify(record);
       if (body.apply === true) {
-        const suggestion = suggest(fresh);
+        const suggestion = combined(fresh);
         if (suggestion.stateFeeCents !== null) patch.stateFeeCents = String(suggestion.stateFeeCents);
         if (suggestion.stateFeeNote) patch.stateFeeNote = suggestion.stateFeeNote;
         if (suggestion.legalDays !== null) patch.legalDays = String(suggestion.legalDays);
         const variants = parse(s.variants, []);
         if (variants.length) {
           for (const v of variants) {
-            const match = suggestion.variants.find((x) => x.label.toLowerCase() === String(v.label).toLowerCase());
+            const match = suggestion.variants.find((x) => (v.batch && x.batch === v.batch && x.tier === v.tier) || (!v.batch && x.label.toLowerCase() === String(v.label).toLowerCase()));
             if (match) { v.stateFeeCents = match.stateFeeCents; if (match.days !== null) v.days = match.days; }
           }
           patch.variants = JSON.stringify(variants);
         } else if (suggestion.variants.length) {
-          patch.variants = JSON.stringify(suggestion.variants.map((v) => ({ label: v.label, feeCents: null, stateFeeCents: v.stateFeeCents, days: v.days })));
+          patch.variants = JSON.stringify(suggestion.variants.map((v) => ({ label: v.label, feeCents: null, stateFeeCents: v.stateFeeCents, days: v.days, batch: v.batch, tier: v.tier })));
         }
         patch.serviceVersion = String(Number(s.serviceVersion || 1) + 1);
       }
@@ -553,13 +570,21 @@ export function createServices(deps) {
       summary.iisdaErrors++;
       console.error('iisda index failed', err.message);
     }
-    const linked = (await store.list('services')).map((s) => ({ s, link: parse(s.iisda, null) })).filter((x) => x.link?.number && x.link.batch);
+    const linked = (await store.list('services')).map((s) => ({ s, link: parse(s.iisda, null) })).filter((x) => x.link?.number && officesOf(x.link).length);
     linked.sort((a, b) => String(a.link.checkedAt || '').localeCompare(String(b.link.checkedAt || '')));
     const changed = [];
-    for (const { s, link } of linked.slice(0, DAILY_CHECKS)) {
+    let budget = DAILY_CHECKS;
+    for (const { s, link } of linked) {
+      const offices = officesOf(link);
+      if (offices.length > budget) break;
+      budget -= offices.length;
       try {
-        const d = await iisda.details(link.batch, link.number);
-        const changes = diff(link.snapshot, d ? snapshot(d) : null);
+        const changes = [];
+        for (const o of offices) {
+          const d = await iisda.details(o.batch, link.number);
+          // При няколко администрации се казва за коя е промяната.
+          for (const c of diff(o.snapshot, d ? snapshot(d) : null)) changes.push(offices.length > 1 ? { ...c, label: `${o.batchName}: ${c.label}` } : c);
+        }
         const next = { ...link, checkedAt: now().toISOString() };
         if (!changes.length) next.change = null;
         else if (JSON.stringify(link.change?.changes) !== JSON.stringify(changes)) {
@@ -596,6 +621,7 @@ export function createServices(deps) {
     ['GET', /^\/api\/admin\/iisda\/search$/, iisdaSearch],
     ['GET', /^\/api\/admin\/iisda\/status$/, iisdaStatus],
     ['GET', /^\/api\/admin\/iisda\/services\/(\d{1,9})$/, iisdaService],
+    ['GET', /^\/api\/admin\/iisda\/services\/(\d{1,9})\/compare$/, iisdaCompare],
     ['GET', /^\/api\/admin\/iisda\/services\/(\d{1,9})\/(\d{1,10})$/, iisdaDetails],
   ];
   return {

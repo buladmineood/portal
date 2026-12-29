@@ -2,7 +2,7 @@
 // категории, кодове за отстъпка и данните на БУЛАДМИН с банковата сметка.
 import {
   api, confirmDialog, emptyState, formatDate, formatTime, formDialog, h, icon, pageHead, showError, showFieldErrors, toast,
-} from './core.js?v=29d7e9fff6';
+} from './core.js?v=0dedcd02ab';
 
 const enc = encodeURIComponent;
 const uid = (prefix) => `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;

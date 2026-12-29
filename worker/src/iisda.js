@@ -22,7 +22,8 @@ const BATCHES_KEY = 'iisda:batches';
 const INDEX_MAX_AGE = 7 * 24 * 3600 * 1000;
 const BATCHES_MAX_AGE = 24 * 3600 * 1000;
 const MAX_RESULTS = 25;
-export const DAILY_CHECKS = 15;
+export const DAILY_CHECKS = 20; // проверки на администрация за една нощ
+export const MAX_OFFICES = 10; // администрации към една услуга
 
 export const METHODS = {
   VerballyAtDesk: 'устно на гише', ApplicationAtDesk: 'със заявление на гише', ApplicationByMail: 'по пощата',
@@ -182,11 +183,11 @@ export function suggestion(d) {
   const p = d.payment || {};
   const free = p.kind === 'Free';
   const variants = [];
-  const add = (label, cents, day) => { if (cents !== null && cents !== undefined) variants.push({ label, stateFeeCents: cents, days: day ?? null }); };
+  const add = (label, cents, day, tier) => { if (cents !== null && cents !== undefined) variants.push({ label, stateFeeCents: cents, days: day ?? null, batch: d.batch || '', tier }); };
   if (!free && !p.computed) {
-    add('Обикновена', p.normalCents, days.normal);
-    if (p.fastCents !== null) add('Бърза', p.fastCents, days.fast);
-    if (p.expressCents !== null) add('Експресна', p.expressCents, days.express);
+    add('Обикновена', p.normalCents, days.normal, 'normal');
+    if (p.fastCents !== null) add('Бърза', p.fastCents, days.fast, 'fast');
+    if (p.expressCents !== null) add('Експресна', p.expressCents, days.express, 'express');
   }
   const needed = d.stages.find((s) => /необходими документи/i.test(s.name));
   const checklist = needed ? needed.text.split('\n').map((l) => l.replace(/^[•\-–\d.)\s]+/, '').replace(/[;,.\s]+$/, '').trim()).filter((l) => l.length > 3 && l.length <= 200).slice(0, 12) : [];
@@ -199,6 +200,36 @@ export function suggestion(d) {
     variants: variants.length > 1 ? variants : [],
     checklist,
   };
+}
+
+// Няколко администрации (например общини): всяка става избор за клиента със собствената си такса и срок.
+export const TIERS = { normal: '', fast: 'бърза', express: 'експресна' };
+const officeLabel = (name) => String(name || 'Администрация').replace(/\s+/g, ' ').trim().slice(0, 66);
+export function combined(list) {
+  if (list.length === 1) return suggestion(list[0]);
+  const base = suggestion(list[0]);
+  const variants = [];
+  for (const d of list) {
+    const p = d.payment || {};
+    const days = termDays(d.grantTerm);
+    const name = officeLabel(d.batchName);
+    const push = (tier, cents) => variants.push({ label: TIERS[tier] ? `${name}, ${TIERS[tier]}` : name, stateFeeCents: cents, days: days[tier] ?? null, batch: d.batch, tier });
+    if (p.kind === 'Free') push('normal', 0);
+    else if (p.computed || !p.kind) push('normal', null);
+    else {
+      push('normal', p.normalCents);
+      if (p.fastCents !== null) push('fast', p.fastCents);
+      if (p.expressCents !== null) push('express', p.expressCents);
+    }
+  }
+  return { ...base, stateFeeCents: null, stateFeeNote: 'според избраната администрация', legalDays: null, variants: variants.slice(0, 30) };
+}
+
+// Свързаните администрации от записа (и от стария вид с една администрация).
+export function officesOf(link) {
+  if (!link) return [];
+  if (Array.isArray(link.offices)) return link.offices;
+  return link.batch ? [{ batch: link.batch, batchName: link.batchName, uic: link.uic, url: link.url, eAddress: link.eAddress, documents: link.documents || [], snapshot: link.snapshot }] : [];
 }
 
 // Какво се следи за промени: таксите, срокът, образците и дали услугата още се предоставя.
@@ -386,15 +417,25 @@ export function createIisda({ env = {}, fetchImpl = (...a) => fetch(...a), now =
   }
 
   // Запис за свързване на услуга от каталога: какво сме видели в регистъра и кога.
-  async function link(number, batch) {
-    const d = await details(batch, number);
-    if (!d) throw new HttpError(404, 'Тази администрация не предоставя услугата или данните не са публикувани.');
-    return { record: linkRecord(d), details: d, suggestion: suggestion(d) };
+  // Една или няколко администрации: batches е номер или списък от номера.
+  async function link(number, batches) {
+    const list = [...new Set((Array.isArray(batches) ? batches : [batches]).map(ident))];
+    if (!list.length) throw new HttpError(422, 'Изберете поне една администрация.');
+    if (list.length > MAX_OFFICES) throw new HttpError(422, `Изберете до ${MAX_OFFICES} администрации.`);
+    const found = await Promise.all(list.map((b) => details(b, number)));
+    const missing = list.filter((b, i) => !found[i]);
+    if (missing.length) throw new HttpError(404, missing.length === list.length ? 'Тази администрация не предоставя услугата или данните не са публикувани.' : `Няма данни за ${missing.length} от избраните администрации.`);
+    return { record: linkRecord(found), details: found[0], offices: found.map((d) => ({ details: d, suggestion: suggestion(d) })), suggestion: combined(found) };
   }
-  const linkRecord = (d) => ({
-    number: d.number, batch: d.batch, batchName: d.batchName, uic: d.uic, url: d.url, eAddress: d.eAddress,
-    documents: d.documents.filter((x) => x.url).slice(0, 12), snapshot: snapshot(d), checkedAt: now().toISOString(), change: null,
-  });
+  // Първата администрация е и отгоре в записа (за кратките справки), а всички са в offices.
+  const linkRecord = (input) => {
+    const list = Array.isArray(input) ? input : [input];
+    const offices = list.map((d) => ({
+      batch: d.batch, batchName: d.batchName, uic: d.uic, url: d.url, eAddress: d.eAddress,
+      documents: d.documents.filter((x) => x.url).slice(0, 12), snapshot: snapshot(d),
+    }));
+    return { number: list[0].number, ...offices[0], offices, checkedAt: now().toISOString(), change: null };
+  };
 
   return { call, mainData, providers, details, batches, refreshIndex, index, search, service, link, linkRecord, kv: !!kv, INDEX_MAX_AGE };
 }
