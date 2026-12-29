@@ -5,6 +5,8 @@ import {
   b64url, randomCode, randomDigits, randomToken, safeEqual, sha256, signToken, verifyToken,
 } from './crypto.js';
 import { renderEmail } from './email.js';
+import { HttpError } from './errors.js';
+import { createExtras } from './extras.js';
 import {
   ALLOWED_LABEL, cleanFileName, contentDisposition, detectFileType, MAX_FILE_BYTES, MAX_FILES_PER_DOCUMENT,
 } from './files.js';
@@ -29,14 +31,6 @@ const MAX_OPEN_PRIVACY_REQUESTS = 5;
 const PRIVACY_CLOSED = ['Изпълнено', 'Отказано'];
 const ADMIN_ROLE = 'Администратор';
 const OPENED = ['Отворен профил на клиента', 'Отворена заявка'];
-
-class HttpError extends Error {
-  constructor(status, message, fields) {
-    super(message);
-    this.status = status;
-    this.fields = fields;
-  }
-}
 
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), {
@@ -990,7 +984,7 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
   const MAX_OUTGOING_DRAFTS = 10;
   const publicDocument = (d) => ({
     id: d.id, docTitle: d.docTitle, note: d.note, docStatus: d.docStatus, round: Number(d.round || 1),
-    reason: d.reason, createdAt: d.createdAt, updatedAt: d.updatedAt,
+    reason: d.reason, createdAt: d.createdAt, updatedAt: d.updatedAt, dueAt: d.dueAt || '',
   });
 
   async function documentsFor(requestId, { forClient = false } = {}) {
@@ -1007,15 +1001,24 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     };
   }
 
+  // Срокът е по желание: празен остава празен, а невалиден или минал връща null.
+  const readDueDay = (value) => {
+    if (value === undefined || value === null || value === '') return '';
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+    const at = Date.parse(`${value}T21:00:00Z`); // края на деня в София
+    return Number.isNaN(at) || at < now().getTime() ? null : new Date(at).toISOString().replace(/\.\d+Z$/, 'Z');
+  };
+
   async function requestDocuments(request, id) {
     const operator = requireOperator(await requireSession(request));
     const [record] = await store.find('requests', 'id', id);
     if (!record) throw new HttpError(404, 'Заявката не е намерена.');
     const body = await readBody(request);
     const items = (Array.isArray(body.items) ? body.items : [])
-      .map((item) => ({ docTitle: clean(item?.docTitle, 150), note: clean(item?.note, 1000, { multiline: true }) }))
+      .map((item) => ({ docTitle: clean(item?.docTitle, 150), note: clean(item?.note, 1000, { multiline: true }), dueAt: readDueDay(item?.dueAt) }))
       .filter((item) => item.docTitle);
     if (!items.length) throw new HttpError(422, 'Добавете поне един документ.', { docTitle: 'Напишете кой документ е нужен.' });
+    if (items.some((item) => item.dueAt === null)) throw new HttpError(422, 'Срокът трябва да е дата след днешната.', { dueAt: 'Изберете дата след днешната.' });
     if (items.length > 20) throw new HttpError(422, 'Може да изискате до 20 документа наведнъж.');
     const at = nowIso();
     const actorName = operator.fullName || operator.id;
@@ -1034,7 +1037,7 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       title: 'Нужни са документи',
       paragraphs: ['За да продължим работата по заявката Ви, качете следните документи в портала:'],
       status: record.requestStatus,
-      details: items.map((item, i) => [`Документ ${i + 1}`, item.docTitle]),
+      details: items.map((item, i) => [`Документ ${i + 1}`, item.dueAt ? `${item.docTitle}, до ${formatDay(item.dueAt)}` : item.docTitle]),
       action: { label: 'Качете документите', url: requestUrl(id) },
       note: `Приемаме ${ALLOWED_LABEL}, до 10 MB на файл. Не изпращайте документи по имейл.`,
     });
@@ -1545,12 +1548,19 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     return json({ ok: true }, 201);
   }
 
+  const extras = createExtras({
+    env, store, now, nowIso, json, readBody, requireSession, requireClient, requireOperator, requireAdmin,
+    ownRequest, addEvent, notifyClient, sendMail, requestUrl, requestDetails, failIfErrors,
+  });
+
   // --- Маршрутизиране ---
 
   async function route(request, url, ctx) {
     const { pathname: path } = url;
     const method = request.method;
     let m;
+    const extra = extras.route(request, path);
+    if (extra) return extra;
 
     if (method === 'GET' && path === '/api/meta') {
       return json({
@@ -1613,7 +1623,7 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     throw new HttpError(404, 'Няма такъв адрес.');
   }
 
-  return async function handle(request, ctx) {
+  async function handle(request, ctx) {
     try {
       // SameSite=Lax пази сесията, а тази проверка спира междусайтови заявки за промяна.
       if (!['GET', 'HEAD'].includes(request.method) && request.headers.get('origin') !== env.PORTAL_ORIGIN) {
@@ -1632,5 +1642,8 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       if (known) return json({ error: { message: err.message, fields: err.fields } }, err.status);
       return json({ error: { message: 'Възникна грешка. Опитайте отново след малко.' } }, 500);
     }
-  };
+  }
+  // Всеки ден по график: напомняния към клиенти и служители.
+  handle.daily = () => extras.daily();
+  return handle;
 }

@@ -524,12 +524,12 @@ input[type="file"]:focus-visible + .dropzone { outline: 3px solid var(--gold); o
 .pill[data-doc="Изискан"], .pill[data-doc="Нужна корекция"] { background: var(--warn-bg); color: var(--warn-ink); border-color: var(--gold-soft); }
 .pill[data-doc="Изпратен"] { background: var(--info-bg); color: var(--info-ink); border-color: var(--info-line); }
 .pill[data-doc="Приет"] { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-line); }
-.doc-ask { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.doc-ask { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 150px auto; gap: 8px; align-items: center; }
 .doc-ask input { width: 100%; min-height: 40px; padding: 8px 10px; border: 1px solid var(--field-line); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; }
 .tag--button { border: 1px solid var(--line); cursor: pointer; font: inherit; font-size: .82rem; }
 .tag--button:hover { border-color: var(--navy); }
 details summary { cursor: pointer; color: var(--ink-2); }
-@media (max-width: 600px) { .doc-ask { grid-template-columns: minmax(0, 1fr) auto; } .doc-ask input[name="note"] { grid-column: 1; } }
+@media (max-width: 600px) { .doc-ask { grid-template-columns: minmax(0, 1fr) auto; } .doc-ask input[name="note"], .doc-ask input[name="dueAt"] { grid-column: 1; } }
 
 .filters--4 { grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)); }
 .check-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px 16px; }
@@ -679,3 +679,46 @@ td a:hover { text-decoration: underline; }
 .register-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--line); }
 .register-list li.is-past { color: var(--ink-2); }
 .register-list__main { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+/* --- Оферта, плащане, подпис, доставка, оценка --- */
+.lines { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.lines td { padding: 8px 4px; border-bottom: 1px solid var(--line); }
+.lines tfoot td { font-weight: 700; border-bottom: 0; padding-top: 10px; }
+.lines .num { text-align: right; white-space: nowrap; }
+.choice { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); cursor: pointer; }
+.choice:has(input:checked) { border-color: var(--navy); box-shadow: inset 0 0 0 1px var(--navy); background: var(--tint); }
+.choice input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--navy); }
+.choice__body { display: grid; gap: 2px; }
+fieldset.stack-tight > legend, fieldset > legend { font-weight: 600; margin-bottom: 6px; }
+.stars { font-size: 1.4rem; color: var(--gold); letter-spacing: 2px; }
+.stars-input { display: inline-flex; flex-direction: row-reverse; justify-content: flex-end; gap: 2px; border: 0; padding: 0; }
+.stars-input legend { width: 100%; }
+.stars-input input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.stars-input label { font-size: 1.9rem; line-height: 1; color: var(--line); cursor: pointer; padding: 2px; }
+.stars-input input:checked ~ label, .stars-input label:hover, .stars-input label:hover ~ label { color: var(--gold); }
+.stars-input input:focus-visible + label { outline: 2px solid var(--navy); outline-offset: 2px; border-radius: 4px; }
+.pill[data-offer="Изпратена"], .pill[data-sign="Чака"], .pill[data-ship="Чака"], .pill[data-pay="Чака плащане"] { background: var(--warn-bg); color: var(--warn-ink); border-color: var(--gold-soft); }
+.pill[data-offer="Приета"], .pill[data-sign="Подписан"], .pill[data-ship="Доставена"], .pill[data-pay="Платено"] { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-line); }
+.pill[data-offer="Отказана"], .pill[data-offer="Изтекла"], .pill[data-offer="Отменена"], .pill[data-ship="Върната"], .pill[data-ship="Отказана"] { background: var(--err-bg); color: var(--error); border-color: var(--err-line); }
+.pill[data-ship="Създадена"], .pill[data-ship="Изпратена"], .pill[data-ship="В офис"], .pill[data-sign="Изпратен за подпис"] { background: var(--info-bg); color: var(--info-ink); border-color: var(--info-line); }
+.line-editor { display: grid; grid-template-columns: minmax(0, 1fr) 120px 40px; gap: 8px; align-items: end; }
+.line-editor .field { margin: 0; }
+.template-editor { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.template-editor textarea { min-height: 460px; font: .92rem/1.5 ui-monospace, Consolas, monospace; }
+.template-preview { width: 100%; min-height: 560px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--tint); }
+.field-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.field-chips button { font: .8rem/1.2 ui-monospace, Consolas, monospace; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: var(--ink); cursor: pointer; }
+.field-chips button:hover { border-color: var(--navy); }
+.bar-list { display: grid; gap: 8px; }
+.bar-list__row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; font-size: .92rem; }
+.bar-list__bar { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--tint); overflow: hidden; }
+.bar-list__bar span { display: block; height: 100%; background: var(--navy); border-radius: 3px; }
+@media (max-width: 860px) {
+  .template-editor { grid-template-columns: minmax(0, 1fr); }
+  .line-editor { grid-template-columns: minmax(0, 1fr) 96px 40px; }
+}
+.dialog:has(.line-editor) { width: min(640px, calc(100vw - 32px)); }
+.select--small { min-height: 34px; padding: 4px 8px; border: 1px solid var(--field-line); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; font-size: .88rem; }
+.error-text { color: var(--error); }
+.compact-row[aria-current="true"] { background: var(--tint); }
+.doc__head a { display: inline-flex; align-items: center; gap: 6px; }
+.doc .check { display: flex; gap: 10px; align-items: flex-start; }

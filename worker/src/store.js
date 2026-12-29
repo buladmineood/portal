@@ -180,7 +180,7 @@ export class GraphStore {
 // За тестове и локална разработка; не се използва в production.
 export class MemoryStore {
   constructor(seed = {}) {
-    this.tables = { clients: [], requests: [], events: [], operators: [], accounts: [], changes: [], privacy: [], departments: [], documents: [], files: [], ...seed };
+    this.tables = { ...Object.fromEntries(Object.keys(schema).map((key) => [key, []])), ...seed };
     this.sentMail = [];
     this.blobs = new Map();
   }
