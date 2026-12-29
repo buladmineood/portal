@@ -53,12 +53,98 @@ export const formatTime = (iso) => { const d = parse(iso); return d ? timeFormat
 
 export const statusPill = (status) => h('span', { class: 'pill', 'data-status': status }, status);
 
-const TRACK = ['Нова', 'Уточняване', 'Подготвена', 'Подадена', 'Проследява се', 'Получена'];
+export const TRACK = ['Нова', 'Уточняване', 'Подготвена', 'Подадена', 'Проследява се', 'Получена'];
 export function tracker(status) {
   if (status === 'Отказана') return statusPill(status);
   const current = TRACK.indexOf(status);
-  return h('ol', { class: 'tracker', 'aria-label': `Етап: ${status}` }, TRACK.map((stage, i) =>
-    h('li', { class: i < current ? 'is-done' : i === current ? 'is-current' : '', 'aria-current': i === current ? 'step' : null }, stage)));
+  return h('ol', { class: 'stages', 'aria-label': `Етап ${current + 1} от ${TRACK.length}: ${status}` }, TRACK.map((stage, i) => {
+    const done = i < current;
+    return h('li', { class: done ? 'is-done' : i === current ? 'is-current' : '', 'aria-current': i === current ? 'step' : null },
+      h('span', { class: 'stages__bar', 'aria-hidden': 'true' }),
+      h('span', { class: 'stages__label' }, h('span', { class: 'stages__dot', 'aria-hidden': 'true' }, done ? icon('tick', 14) : String(i + 1)), stage));
+  }));
+}
+
+// Инициали за кръгчето до името: първите букви на първите две думи, без кавички и знаци.
+export const initials = (name) => String(name || '').split(/\s+/)
+  .map((w) => w.match(/[\p{L}\p{N}]/u)?.[0]).filter(Boolean).slice(0, 2).join('').toLocaleUpperCase('bg') || '·';
+
+// Двата полумесеца от марката. Маските имат свои имена, защото на една страница може да има няколко.
+let crescentCount = 0;
+export function crescents(className) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs, ...kids) => {
+    const node = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    node.append(...kids);
+    return node;
+  };
+  const id = `cr${++crescentCount}`;
+  const mask = (suffix, cx, cy, r) => el('mask', { id: id + suffix }, el('rect', { width: 660, height: 600, fill: 'white' }), el('circle', { cx, cy, r, fill: 'black' }));
+  return el('svg', { class: `crescents ${className || ''}`, viewBox: '0 0 660 600', 'aria-hidden': 'true', focusable: 'false' },
+    el('defs', {}, mask('g', 370, 210, 290), mask('n', 348, 222, 340)),
+    el('circle', { class: 'crescents__navy', cx: 330, cy: 250, r: 350, mask: `url(#${id}n)` }),
+    el('circle', { class: 'crescents__gold', cx: 330, cy: 250, r: 300, mask: `url(#${id}g)` }));
+}
+
+// Логото на портала. На светъл фон е тъмносиньо, а при тъмна тема се сменя с бялото.
+export const portalLogo = ({ onDark = false, className = '' } = {}) => (onDark
+  ? h('img', { class: `portal-logo ${className}`, src: '/assets/img/portal-logo-light.svg', alt: 'Портал БУЛАДМИН', width: 233, height: 32 })
+  : [h('img', { class: `portal-logo portal-logo--light ${className}`, src: '/assets/img/portal-logo.svg', alt: 'Портал БУЛАДМИН', width: 262, height: 36 }),
+    h('img', { class: `portal-logo portal-logo--dark ${className}`, src: '/assets/img/portal-logo-light.svg', alt: 'Портал БУЛАДМИН', width: 262, height: 36 })]);
+
+// --- Кореспонденция по заявката ---
+
+const dayFormat = new Intl.DateTimeFormat('bg-BG', { day: 'numeric', month: 'long', year: 'numeric' });
+const clockFormat = new Intl.DateTimeFormat('bg-BG', { hour: '2-digit', minute: '2-digit' });
+const EVENT_ICON = { ok: 'tick', warn: 'alert', doc: 'doc', info: 'dot' };
+
+function eventKind(action) {
+  if (/^(Приет|Приета|Потвърден|Подписан|Получено плащане|Заявката е създадена|Оценка)/.test(action)) return 'ok';
+  if (/^(Нужна корекция|Отказана|Срокът|Отменен|Отменена)/.test(action)) return 'warn';
+  if (/документ/i.test(action)) return 'doc';
+  return 'info';
+}
+const eventText = (e) => (e.fromStatus || e.toStatus ? `${e.action}: ${[e.fromStatus, e.toStatus].filter(Boolean).join(' → ')}` : e.action);
+
+// Съобщенията са балончета, а събитията (статус, документи, плащане) са кратки редове между тях.
+// Своите съобщения са вдясно: за клиента това са неговите, за служителя тези на БУЛАДМИН.
+export function thread(events, { viewer = 'client', selfName = '' } = {}) {
+  const items = [];
+  let day = '';
+  for (const e of events) {
+    const at = parse(e.occurredAt);
+    const dayLabel = at ? dayFormat.format(at) : '';
+    if (dayLabel && dayLabel !== day) {
+      day = dayLabel;
+      items.push(h('li', { class: 'thread__day' }, h('span', {}, dayLabel)));
+    }
+    const time = () => h('time', { datetime: e.occurredAt, title: formatTime(e.occurredAt) }, at ? clockFormat.format(at) : '');
+    if (e.visibility === 'Вътрешно') {
+      items.push(h('li', { class: 'thread__note' },
+        h('div', { class: 'thread__note-head' }, icon('lock', 16), h('span', {}, e.action === 'Вътрешна бележка' ? 'Вътрешна бележка · клиентът не я вижда' : `${eventText(e)} · само за служители`),
+          h('span', { class: 'thread__note-meta' }, `${e.actorName} · `, time())),
+        e.message && h('p', {}, e.message)));
+      continue;
+    }
+    const kind = eventKind(e.action || '');
+    const line = () => h('li', { class: `thread__event thread__event--${kind}` }, icon(EVENT_ICON[kind], 18), h('span', {}, eventText(e)), time());
+    if (!e.message || e.actorType === 'Система') {
+      items.push(line());
+      continue;
+    }
+    if (e.action && e.action !== 'Съобщение') items.push(line());
+    const fromClient = e.actorType === 'Клиент';
+    const right = viewer === 'client' ? fromClient : !fromClient;
+    const self = viewer === 'client' ? fromClient : e.actorName === selfName;
+    const role = viewer === 'client' ? (fromClient || e.actorName === 'БУЛАДМИН' ? '' : 'БУЛАДМИН') : (fromClient ? 'клиент' : 'до клиента');
+    items.push(h('li', { class: `thread__msg ${right ? 'is-right' : 'is-left'} ${fromClient ? 'is-client' : 'is-staff'}` },
+      !right && h('span', { class: 'thread__avatar', 'aria-hidden': 'true' }, initials(e.actorName)),
+      h('div', { class: 'thread__body' },
+        h('div', { class: 'thread__meta' }, h('strong', {}, self ? 'Вие' : e.actorName), role ? ` · ${role} · ` : ' · ', time()),
+        h('p', { class: 'thread__bubble' }, e.message))));
+  }
+  return h('ol', { class: 'thread' }, items);
 }
 
 // Излиза от услугата и отива в id.buladmin.eu, където човекът избира дали да излезе и от общия профил.
@@ -77,10 +163,7 @@ export function brandHeader({ tag, user } = {}) {
     }, 'Изход'));
   return h('header', { class: 'site-header' },
     h('div', { class: 'wrap site-header__inner' },
-      h('a', { class: 'brand', href: '/' },
-        h('img', { src: '/assets/img/logo-mark.webp', alt: '', width: 38, height: 38 }),
-        h('span', { class: 'brand__word' }, 'БУЛ', h('b', {}, 'АДМИН')),
-        tag && h('span', { class: 'brand__tag' }, tag)),
+      h('a', { class: 'brand', href: '/' }, portalLogo(), tag && h('span', { class: 'brand__tag' }, tag)),
       right));
 }
 
@@ -621,6 +704,13 @@ const ICONS = {
   monitor: 'M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2M8 21h8M12 17v4',
   stamp: 'M5 21h14M5 17h14v-3a2 2 0 0 0-2-2h-2l-1-3a3 3 0 1 0-4 0l-1 3H7a2 2 0 0 0-2 2z',
   briefcase: 'M4 7h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2M2 13h20',
+  tick: 'M20 6L9 17l-5-5',
+  dot: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6',
+  upload: 'M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3',
+  download: 'M12 4v12M7 11l5 5 5-5M4 20h16',
+  chat: 'M4 5h16v11H8l-4 4z',
+  grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+  chevron: 'M6 9l6 6 6-6',
 };
 
 export function icon(name, size = 20) {
@@ -772,15 +862,14 @@ export const pageHead = (title, subtitle, ...actions) => h('header', { class: 'p
 
 // --- Рамка на приложението ---
 
-export function mountShell({ tag, user, detail, nav }) {
+export function mountShell({ tag, user, detail, nav, layout, menu }) {
+  if (layout === 'top') return mountTopShell({ user, detail, nav, menu });
   const main = h('main', { class: 'app__main', id: 'main', tabindex: '-1' });
   main.addEventListener('input', markDirty);
   const navList = h('ul', { class: 'app__nav-list' });
   const liveText = h('span', {}, 'Обновява се автоматично');
   const live = h('div', { class: 'app__live', role: 'status' }, h('span', { class: 'live-dot', 'aria-hidden': 'true' }), liveText);
-  const brand = () => h('a', { class: 'brand brand--light', href: '#/' },
-    h('span', { class: 'brand__tile' }, h('img', { src: '/assets/img/logo-mark.webp', alt: '', width: 28, height: 28 })),
-    h('span', { class: 'brand__word' }, 'БУЛ', h('b', {}, 'АДМИН')));
+  const brand = () => h('a', { class: 'brand brand--light', href: '#/' }, portalLogo({ onDark: true }));
   const shell = h('div', { class: 'app' },
     h('header', { class: 'app__top' },
       brand(),
@@ -790,6 +879,7 @@ export function mountShell({ tag, user, detail, nav }) {
     h('aside', { class: 'app__side' },
       h('div', { class: 'app__brand' }, brand(), tag && h('span', { class: 'app__tag' }, tag)),
       h('nav', { class: 'app__nav', 'aria-label': 'Основно меню' }, navList),
+      crescents('app__crescents'),
       live,
       h('div', { class: 'app__user' },
         h('div', { class: 'app__user-text' }, h('strong', {}, user), detail && h('span', {}, detail)),
@@ -848,6 +938,77 @@ export function mountShell({ tag, user, detail, nav }) {
       }, icon('menu'), h('span', {}, 'Още'), countBadge(waiting))));
     }
     navList.replaceChildren(...rows);
+  };
+  render();
+  window.addEventListener('hashchange', render);
+  return {
+    main,
+    render,
+    setBadges: (next) => {
+      badges = next;
+      render();
+    },
+    setOnline: (online) => {
+      live.classList.toggle('is-offline', !online);
+      liveText.textContent = online ? 'Обновява се автоматично' : 'Няма връзка. Опитваме отново';
+    },
+  };
+}
+
+function mountTopShell({ user, detail, nav, menu = () => [] }) {
+  const main = h('main', { class: 'top-main', id: 'main', tabindex: '-1' });
+  main.addEventListener('input', markDirty);
+  const navList = h('ul', { class: 'topbar__list' });
+  const menuList = h('ul', { class: 'usermenu__list' });
+  const liveText = h('span', {}, 'Обновява се автоматично');
+  const live = h('p', { class: 'usermenu__live', role: 'status' }, h('span', { class: 'live-dot', 'aria-hidden': 'true' }), liveText);
+  const userMenu = h('details', { class: 'usermenu' },
+    h('summary', { 'aria-label': `Меню на профила: ${user}` },
+      h('span', { class: 'usermenu__text' }, h('strong', {}, user), detail && h('span', {}, detail)),
+      h('span', { class: 'avatar', 'aria-hidden': 'true' }, initials(user)),
+      icon('chevron', 18)),
+    h('div', { class: 'usermenu__panel' },
+      menuList,
+      h('div', { class: 'usermenu__row' },
+        window.baTheme?.button('icon-btn'),
+        h('button', { class: 'btn btn--ghost btn--small', type: 'button', onclick: logout }, icon('logout', 18), 'Изход')),
+      live));
+  document.addEventListener('click', (event) => {
+    if (userMenu.open && !userMenu.contains(event.target)) userMenu.open = false;
+  });
+  userMenu.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && userMenu.open) {
+      userMenu.open = false;
+      userMenu.querySelector('summary').focus();
+    }
+  });
+  const shell = h('div', { class: 'top-app' },
+    h('a', { class: 'skip-link', href: '#main' }, 'Към съдържанието'),
+    h('header', { class: 'topbar' },
+      h('div', { class: 'topbar__inner' },
+        h('a', { class: 'topbar__brand', href: '#/' }, portalLogo()),
+        h('nav', { class: 'topbar__nav', 'aria-label': 'Основно меню' }, navList),
+        userMenu)),
+    main,
+    footer());
+  document.body.replaceChildren(shell);
+
+  let badges = {};
+  const currentPath = () => location.hash.replace(/^#/, '').split('?')[0] || '/';
+  const render = () => {
+    const path = currentPath();
+    navList.replaceChildren(...nav().map((item) => {
+      const active = item.match.test(path);
+      const count = badges[item.key];
+      return h('li', {}, h('a', { href: item.href, class: active ? 'is-active' : '', 'aria-current': active ? 'page' : null },
+        icon(item.icon), h('span', { class: 'topbar__label' }, item.label),
+        count > 0 && h('span', { class: 'badge', 'aria-label': `${count} чакат Вас` }, String(count))));
+    }));
+    menuList.replaceChildren(...menu().map((item) => {
+      const active = item.match.test(path);
+      return h('li', {}, h('a', { href: item.href, class: active ? 'is-active' : '', 'aria-current': active ? 'page' : null, onclick: () => { userMenu.open = false; } },
+        icon(item.icon, 18), item.label));
+    }));
   };
   render();
   window.addEventListener('hashchange', render);

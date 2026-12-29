@@ -1277,9 +1277,16 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     const category = catalog.find((c) => c.name === serviceCategory);
     if (!category) errors.serviceCategory = 'Изберете категория.';
     else if (!category.services.includes(service)) errors.service = 'Изберете услуга.';
+    // Заявка от името на фирма от „Моите фирми“: проверява се като заявка на юридическо лице.
+    let company = null;
+    if (body.companyId) {
+      company = await companies.canRequestFor(client, String(body.companyId));
+      if (!company) errors.companyId = 'Нямате право да заявявате за тази фирма.';
+    }
+    const applicant = company ? { personType: 'Юридическо лице', companyName: company.companyName, eik: company.eik } : client;
     // Услуга от конструктора: кой може да я заявява и допълнителните полета.
     const custom = category?.services.includes(service) ? serviceInfo[service] : null;
-    if (custom && !custom.personTypes.includes(client.personType)) {
+    if (custom && !custom.personTypes.includes(applicant.personType)) {
       throw new HttpError(422, `Тази услуга е само за ${custom.personTypes.join(' и ').toLowerCase()}.`);
     }
     let customLines = [];
@@ -1288,14 +1295,8 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       Object.assign(errors, checked.errors);
       customLines = checked.lines;
     }
-    // Заявка от името на фирма от „Моите фирми“.
-    let companyId = '';
-    if (body.companyId) {
-      const company = await companies.canRequestFor(client, String(body.companyId));
-      if (!company) errors.companyId = 'Нямате право да заявявате за тази фирма.';
-      else companyId = company.id;
-    }
-    if (category?.companyOnly && !client.companyName) {
+    const companyId = company ? company.id : '';
+    if (category?.companyOnly && !applicant.companyName) {
       throw new HttpError(422, 'Тази услуга е само за юридически лица.');
     }
     // Услугите с форма (декларациите) събират данните по полета; описанието там е само бележка.
@@ -1305,8 +1306,8 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       const { data, errors: formErrors } = validateForm(FORMS[formKey], body.form, now().toISOString().slice(0, 10));
       Object.assign(errors, formErrors);
       if (FORMS[formKey].thirdParties && body.peopleInformed !== true) errors.peopleInformed = 'Потвърдете, че лицата в заявката са информирани.';
-      // Фирмените декларации се подават от името на дружеството в профила.
-      if (category.companyOnly) data.company = { companyName: client.companyName, eik: client.eik, ...data.company };
+      // Фирмените декларации се подават от името на дружеството в профила или на избраната фирма.
+      if (category.companyOnly) data.company = { companyName: applicant.companyName, eik: applicant.eik, ...data.company };
       formData = JSON.stringify(data);
       if (formData.length > MAX_FORM_CHARS) errors.form = 'Данните са твърде много за една заявка. Разделете ги или ни пишете.';
       details = formSummary(FORMS[formKey], data, details);

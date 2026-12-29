@@ -1,7 +1,7 @@
 // Клиент: „Моите документи“ (лични документи със срок) и „Моите фирми“ (следене на регистрите и покани).
 import {
   api, confirmDialog, copyButton, emptyState, formatDate, formatSize, formatTime, formDialog, h, icon, pageHead, showError, showFieldErrors, timeAgo, toast,
-} from './core.js?v=789b87c9f1';
+} from './core.js?v=ed135d9db3';
 
 const enc = encodeURIComponent;
 const ACCEPT = '.pdf,.jpg,.jpeg,.png,.heic,.heif,.docx,application/pdf,image/jpeg,image/png,image/heic';
@@ -235,7 +235,7 @@ export async function viewCompany(page, id) {
       h('aside', { class: 'stack' },
         h('section', { class: 'card stack-tight' },
           h('h2', { class: 'card__title' }, 'Действия'),
-          c.role !== 'Само преглед' && h('a', { class: 'btn btn--small', href: '#/new' }, icon('plus', 16), 'Нова заявка за фирмата'),
+          c.role !== 'Само преглед' && h('a', { class: 'btn btn--small', href: `#/for/${encodeURIComponent(c.id)}` }, icon('plus', 16), 'Нова заявка за фирмата'),
           h('p', { class: 'small row-tight' }, `ЕИК ${c.eik}`, copyButton(c.eik, 'Копирайте ЕИК')),
           owner && h('label', { class: 'check small' },
             h('input', {
