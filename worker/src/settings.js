@@ -60,6 +60,7 @@ export function createSettings(deps) {
       address: c.address || env.BULADMIN_ADDRESS || '',
       manager: c.manager || env.BULADMIN_MANAGER || '',
       email: c.email || env.BULADMIN_EMAIL || '',
+      notifyEmail: c.notifyEmail || '',
     };
     const iban = b.iban || env.BANK_IBAN || '';
     const bank = iban ? { iban, holder: b.holder || env.BANK_HOLDER || company.name, bank: b.bank || env.BANK_NAME || '', bic: b.bic || '' } : null;
@@ -77,10 +78,12 @@ export function createSettings(deps) {
       address: clean(body.address, 250),
       manager: clean(body.manager, 150),
       email: clean(body.email, 120).toLowerCase(),
+      notifyEmail: clean(body.notifyEmail, 250).toLowerCase().split(/[\s,;]+/).filter(Boolean).slice(0, 5).join(', '),
     };
     if (!out.name) errors.name = 'Напишете наименованието.';
     if (out.eik && !isValidEik(out.eik)) errors.eik = 'Този ЕИК не е валиден. Проверете цифрите.';
     if (out.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(out.email)) errors.email = 'Напишете имейл, например office@buladmin.eu.';
+    if (out.notifyEmail && !out.notifyEmail.split(', ').every((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))) errors.notifyEmail = 'Напишете един или няколко имейла, разделени със запетая.';
     if (out.vatNumber && !/^BG\d{9,10}$/.test(out.vatNumber)) errors.vatNumber = 'ДДС номерът е BG и 9 или 10 цифри.';
     return { out, errors };
   }

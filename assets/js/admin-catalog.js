@@ -2,7 +2,7 @@
 // категории, кодове за отстъпка и данните на БУЛАДМИН с банковата сметка.
 import {
   api, confirmDialog, emptyState, formatDate, formatTime, formDialog, h, icon, pageHead, showError, showFieldErrors, toast,
-} from './core.js?v=1e9a7e8a1c';
+} from './core.js?v=ad280c871b';
 
 const enc = encodeURIComponent;
 const uid = (prefix) => `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -282,6 +282,8 @@ export async function orgSettingsCard({ isAdmin }) {
       h('div', { class: 'grid-2' },
         input('company.manager', 'Представляващ', c.manager, { maxlength: 150 }),
         input('company.email', 'Имейл за контакт', c.email, { type: 'email', maxlength: 120 }, 'с него се представяме пред Административния регистър'))),
+    h('fieldset', { class: 'stack-tight' }, h('legend', {}, 'Известия'),
+      input('company.notifyEmail', 'Имейл за известия', c.notifyEmail, { maxlength: 250, placeholder: 'празно = до всички администратори' }, 'промени в Административния регистър; няколко адреса се разделят със запетая')),
     h('fieldset', { class: 'stack-tight' }, h('legend', {}, 'Банкова сметка за преводи'),
       h('p', { class: 'small muted' }, 'Показва се на клиента при плащане по банков път, в офертата и в напомнянията за плащане. Без IBAN клиентът вижда, че ще му изпратите данните.'),
       h('div', { class: 'field' }, h('label', { for: 'f-bank.iban' }, 'IBAN'),
@@ -303,7 +305,7 @@ export async function orgSettingsCard({ isAdmin }) {
       await api('/admin/settings/org', {
         method: 'PATCH',
         body: {
-          company: { name: v('company.name'), eik: v('company.eik'), vatNumber: v('company.vatNumber'), address: v('company.address'), manager: v('company.manager'), email: v('company.email') },
+          company: { name: v('company.name'), eik: v('company.eik'), vatNumber: v('company.vatNumber'), address: v('company.address'), manager: v('company.manager'), email: v('company.email'), notifyEmail: v('company.notifyEmail') },
           bank: { iban: v('bank.iban'), holder: v('bank.holder'), bic: v('bank.bic'), bank: v('bank.bank') },
         },
       });
