@@ -1,5 +1,6 @@
 import {
   CATALOG, CONSENT_VERSION, FORMS, MAX_FORM_CHARS, PRIVACY_RIGHTS, PRIVACY_STATUSES, SERVICE_FORMS, STATUSES,
+  BASE_INFO,
 } from './catalog.js';
 import {
   b64url, randomCode, randomDigits, randomToken, safeEqual, sha256, signToken, verifyToken,
@@ -127,6 +128,9 @@ function listedRequest(r) {
   const { formData, ...rest } = r;
   return rest;
 }
+// След вход клиентът се връща само към екран от каталога в портала, никога към друг адрес.
+export const safeNext = (value) => (typeof value === 'string' && /^#\/(new|usluga|for)\/[A-Za-z0-9%._~\-/]{1,400}$/.test(value) ? value : '');
+
 function publicEvent(e) {
   const { visibility, ...rest } = e;
   return { ...rest, actorName: e.actorType === 'Оператор' ? 'БУЛАДМИН' : e.actorName };
@@ -267,9 +271,9 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
 
   // --- Вход ---
 
-  async function authStart(provider, silent) {
+  async function authStart(provider, silent, next) {
     const { flow, url } = await beginLogin(env, provider, { silent });
-    const token = await signToken({ ...flow, silent }, env.SESSION_SECRET, FLOW_TTL, now().getTime());
+    const token = await signToken({ ...flow, silent, next: safeNext(next) }, env.SESSION_SECRET, FLOW_TTL, now().getTime());
     return redirect(url, [cookieHeader(FLOW_COOKIE, token, FLOW_TTL)]);
   }
 
@@ -312,7 +316,9 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       if (old === 'conflict') return failed('exists');
       client = old;
     }
-    return redirect(client ? '/account.html' : '/register.html', [clearFlow, await sessionCookie(identity)]);
+    const next = safeNext(flow.next);
+    const target = client ? `/account.html${next}` : `/register.html${next ? `?next=${encodeURIComponent(next)}` : ''}`;
+    return redirect(target, [clearFlow, await sessionCookie(identity)]);
   }
 
   // Клиент отпреди общия вход (парола, Google или Microsoft) си получава данните по доказания имейл.
@@ -1290,6 +1296,13 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
       throw new HttpError(422, `Тази услуга е само за ${custom.personTypes.join(' и ').toLowerCase()}.`);
     }
     let customLines = [];
+    // Избран вариант (например обикновена или бърза поръчка).
+    let variantLine = '';
+    if (custom?.variants?.length) {
+      const chosen = custom.variants.find((v) => v.label === clean(body.variant, 80));
+      if (!chosen) errors.variant = 'Изберете вариант.';
+      else variantLine = `Вариант: ${chosen.label}`;
+    }
     if (custom?.fields.length) {
       const checked = validateFields(custom.fields, body.fields);
       Object.assign(errors, checked.errors);
@@ -1316,6 +1329,7 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     } else if (details.length < 10) {
       errors.details = 'Опишете накратко какво трябва да се свърши.';
     }
+    if (variantLine) details = `${variantLine}\n${details}`.slice(0, 6000);
     // Някои услуги изискват ЕГН/ЛНЧ; ако липсва в профила, клиентът го въвежда със заявката.
     const identityField = client.companyName ? 'representativeEgn' : 'egn';
     const identityNumber = clean(body.identityNumber, 10);
@@ -1589,7 +1603,7 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     lookup: lookup || ((eik) => lookupEik(eik, { fetchImpl, now, fresh: true })),
   });
   const services = createServices({
-    store, now, nowIso, json, readBody, requireSession, requireOperator, requireAdmin, failIfErrors, baseCatalog: CATALOG,
+    store, now, nowIso, json, readBody, requireSession, requireOperator, requireAdmin, failIfErrors, baseCatalog: CATALOG, baseInfo: BASE_INFO,
   });
 
   // --- Маршрутизиране ---
@@ -1635,7 +1649,7 @@ export function createApp({ env, store, fetchImpl = (...args) => fetch(...args),
     if (method === 'GET' && (m = path.match(/^\/api\/registers\/(\d{9}|\d{13})$/))) return registerLookup(request, m[1]);
     if (method === 'GET' && path === '/api/registers/search') return registerSearch(request, url);
     if (method === 'POST' && path === '/api/admin/registers/person') return adminCheckPerson(request);
-    if (method === 'GET' && (m = path.match(/^\/api\/auth\/(\w+)\/start$/)) && isProvider(m[1], env)) return authStart(m[1], url.searchParams.get('silent') === '1');
+    if (method === 'GET' && (m = path.match(/^\/api\/auth\/(\w+)\/start$/)) && isProvider(m[1], env)) return authStart(m[1], url.searchParams.get('silent') === '1', url.searchParams.get('next'));
     if (method === 'GET' && (m = path.match(/^\/api\/auth\/(\w+)\/callback$/)) && isProvider(m[1], env)) return authCallback(request, m[1], url);
     if (method === 'POST' && path === '/api/auth/operator-mfa') return verifyMfa(request);
     if (method === 'POST' && path === '/api/auth/operator-mfa/resend') return resendMfa(request);

@@ -3,10 +3,10 @@ import {
   field, identityFields,
   loginLabel, markClean, markDirty, mount, mountShell, pageHead, thread, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill,
   timeAgo, toast, uploadFile,
-} from './core.js?v=ed135d9db3';
+} from './core.js?v=c8f67d3d20';
 import {
   dashboardExtras, replyPicker, requestPanels, viewReplies, viewServices, viewTemplates,
-} from './admin-extras.js?v=ed135d9db3';
+} from './admin-extras.js?v=c8f67d3d20';
 
 let shell;
 let main;
@@ -473,7 +473,7 @@ async function viewRequest(id) {
     await viewRequest(id);
     window.scrollTo(0, y);
   };
-  const panels = extras ? requestPanels(id, extras, reload) : { main: [], side: [] };
+  const panels = extras ? requestPanels(id, extras, reload, { info: meta?.serviceInfo?.[r.service], details: r.details }) : { main: [], side: [] };
 
   const save = async (patch, message) => {
     try {

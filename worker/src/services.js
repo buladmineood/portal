@@ -8,6 +8,7 @@ export const PERSON_TYPES = ['Физическо лице', 'Юридическ�
 export const FIELD_TYPES = { text: 'Кратък текст', textarea: 'Дълъг текст', date: 'Дата', number: 'Число', select: 'Избор от списък' };
 const STATUSES = ['Чернова', 'Публикувана', 'Скрита'];
 const MAX_FIELDS = 20;
+const MAX_VARIANTS = 6;
 const CACHE_MS = 60 * 1000;
 // Полета, които не се събират през конструктора: ЕГН се иска само през профила, с маскиране и запис в историята.
 const FORBIDDEN_LABEL = /(егн|лнч|единен граждански|парола|pin|пин|cvv|карта)/i;
@@ -16,24 +17,60 @@ const parse = (text, fallback) => {
   try { return JSON.parse(text || '') ?? fallback; } catch { return fallback; }
 };
 
+const cents = (v) => (v === '' || v === null || v === undefined || !/^\d+$/.test(String(v)) ? null : Number(v));
+
 export function serviceInfo(s) {
   return {
     description: s.description || '',
+    outcome: s.outcome || '',
     personTypes: parse(s.personTypes, PERSON_TYPES),
     requiresIdentity: s.requiresIdentity === 'Да',
     fields: parse(s.formSchema, []),
     checklist: String(s.checklist || '').split('\n').map((l) => l.trim()).filter(Boolean),
-    feeCents: s.defaultFeeCents ? Number(s.defaultFeeCents) : null,
+    feeCents: cents(s.defaultFeeCents),
+    stateFeeCents: cents(s.stateFeeCents),
+    stateFeeNote: s.stateFeeNote || '',
+    stateFeeSource: s.stateFeeSource || '',
+    variants: parse(s.variants, []),
+    keywords: s.keywords || '',
+    featured: s.featured === 'Да',
     legalDays: s.legalDays ? Number(s.legalDays) : null,
   };
 }
 
-export function mergeCatalog(base, rows) {
+// Подробностите за основна услуга от catalog.js във вида, в който ги пази конструкторът.
+export function baseInfo(entry, category) {
+  if (!entry) return null;
+  return serviceInfo({
+    description: entry.description,
+    outcome: entry.outcome,
+    personTypes: JSON.stringify(category?.companyOnly ? ['Юридическо лице'] : PERSON_TYPES),
+    requiresIdentity: category?.requiresIdentity ? 'Да' : 'Не',
+    checklist: (entry.checklist || []).join('\n'),
+    defaultFeeCents: entry.feeCents ?? '',
+    stateFeeCents: entry.stateFeeCents ?? '',
+    stateFeeNote: entry.stateFeeNote,
+    stateFeeSource: entry.stateFeeSource,
+    variants: JSON.stringify(entry.variants || []),
+    keywords: entry.keywords,
+    featured: entry.featured ? 'Да' : 'Не',
+    legalDays: entry.legalDays ?? '',
+  });
+}
+
+export function mergeCatalog(base, rows, defaults = {}) {
   const catalog = base.map((c) => ({ ...c, services: [...c.services] }));
   const info = {};
+  for (const c of base) {
+    for (const name of c.services) {
+      const entry = baseInfo(defaults[name], c);
+      if (entry) info[name] = entry;
+    }
+  }
   for (const s of rows) {
     if (s.serviceStatus === 'Скрита') {
       for (const c of catalog) c.services = c.services.filter((name) => name !== s.serviceName);
+      delete info[s.serviceName];
       continue;
     }
     if (s.serviceStatus !== 'Публикувана') continue;
@@ -69,7 +106,7 @@ export function validateFields(fields, answers) {
 }
 
 export function createServices(deps) {
-  const { store, now, nowIso, json, readBody, requireSession, requireOperator, requireAdmin, failIfErrors, baseCatalog } = deps;
+  const { store, now, nowIso, json, readBody, requireSession, requireOperator, requireAdmin, failIfErrors, baseCatalog, baseInfo: defaults = {} } = deps;
   let cache = null;
 
   async function catalog() {
@@ -81,7 +118,7 @@ export function createServices(deps) {
       // Без таблицата (или при грешка в нея) клиентите пак виждат основния каталог.
       console.error('services unavailable', err.message);
     }
-    const value = mergeCatalog(baseCatalog, rows);
+    const value = mergeCatalog(baseCatalog, rows, defaults);
     cache = { at: now().getTime(), value };
     return value;
   }
@@ -117,6 +154,39 @@ export function createServices(deps) {
       if (cents === null) errors.fee = 'Напишете цена, например 40,00.';
       fields.defaultFeeCents = cents === '' ? '' : String(cents);
     }
+    if (body.stateFee !== undefined) {
+      const c = body.stateFee === '' ? '' : parseAmount(body.stateFee);
+      if (c === null) errors.stateFee = 'Напишете сума, например 28,12, или оставете празно.';
+      fields.stateFeeCents = c === '' ? '' : String(c);
+    }
+    if (body.stateFeeNote !== undefined) fields.stateFeeNote = clean(body.stateFeeNote, 250);
+    if (body.stateFeeSource !== undefined) {
+      const url = clean(body.stateFeeSource, 400);
+      if (url && !/^https:\/\/[^\s]+$/.test(url)) errors.stateFeeSource = 'Поставете връзка, която започва с https://';
+      fields.stateFeeSource = url;
+    }
+    if (body.outcome !== undefined) fields.outcome = clean(body.outcome, 600, { multiline: true });
+    if (body.keywords !== undefined) fields.keywords = clean(body.keywords, 300);
+    if (body.featured !== undefined) fields.featured = body.featured ? 'Да' : 'Не';
+    if (body.variants !== undefined) {
+      const list = Array.isArray(body.variants) ? body.variants : [];
+      if (list.length > MAX_VARIANTS) errors.variants = `До ${MAX_VARIANTS} варианта.`;
+      const out = list.slice(0, MAX_VARIANTS).map((v, i) => {
+        const label = clean(v?.label, 80);
+        if (!label) errors[`variants.${i}.label`] = 'Напишете името на варианта.';
+        const amount = (key, field) => {
+          if (v?.[key] === undefined || v[key] === '' || v[key] === null) return null;
+          const c = parseAmount(String(v[key]));
+          if (c === null) errors[`variants.${i}.${field}`] = 'Напишете сума, например 20,00.';
+          return c;
+        };
+        const days = v?.days === undefined || v.days === '' || v.days === null ? null : Number(v.days);
+        if (days !== null && !(Number.isInteger(days) && days >= 0 && days <= 365)) errors[`variants.${i}.days`] = 'От 0 до 365 дни.';
+        return { label, feeCents: amount('fee', 'fee'), stateFeeCents: amount('stateFee', 'stateFee'), days };
+      });
+      if (new Set(out.map((v) => v.label)).size !== out.length) errors.variants = 'Вариантите трябва да са с различни имена.';
+      fields.variants = JSON.stringify(out);
+    }
     if (body.legalDays !== undefined) {
       const n = body.legalDays === '' ? '' : Number(body.legalDays);
       if (n !== '' && !(Number.isInteger(n) && n >= 0 && n <= 365)) errors.legalDays = 'От 0 до 365 дни.';
@@ -146,7 +216,7 @@ export function createServices(deps) {
     return json({
       services: rows.map(publicService).sort((a, b) => a.serviceCategory.localeCompare(b.serviceCategory, 'bg') || a.serviceName.localeCompare(b.serviceName, 'bg')),
       categories: baseCatalog.map((c) => c.name),
-      builtIn: baseCatalog.flatMap((c) => c.services.map((name) => ({ category: c.name, name }))),
+      builtIn: baseCatalog.flatMap((c) => c.services.map((name) => ({ category: c.name, name, info: baseInfo(defaults[name], c) }))),
       personTypes: PERSON_TYPES, fieldTypes: FIELD_TYPES, statuses: STATUSES,
     });
   }

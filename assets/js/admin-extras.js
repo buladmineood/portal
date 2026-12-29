@@ -2,7 +2,7 @@
 // Отделно: страниците „Бланки“ и „Готови отговори“ и допълненията към таблото.
 import {
   api, confirmDialog, emptyState, formatDate, formatTime, formDialog, h, icon, pageHead, showError, showFieldErrors, timeAgo, toast,
-} from './core.js?v=ed135d9db3';
+} from './core.js?v=c8f67d3d20';
 
 const enc = encodeURIComponent;
 export const eur = (cents) => `${(Number(cents || 0) / 100).toLocaleString('bg-BG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
@@ -30,7 +30,21 @@ async function act(promise, message, reload) {
 
 // --- Оферта ---
 
-async function offerDialog(id, extras, previous) {
+// Първата оферта се попълва от каталога: цената на БУЛАДМИН и държавната такса, според избрания вариант.
+function catalogLines(service) {
+  const info = service?.info;
+  if (!info) return { lines: [], note: '' };
+  const label = /^Вариант: (.+)$/m.exec(service.details || '')?.[1];
+  const variant = (info.variants || []).find((v) => v.label === label);
+  const fee = variant?.feeCents ?? info.feeCents;
+  const stateFee = variant?.stateFeeCents ?? info.stateFeeCents;
+  const lines = [['Възнаграждение на БУЛАДМИН', fee === null || fee === undefined ? '' : amountText(fee)]];
+  if (stateFee !== 0) lines.push(['Държавна такса', stateFee === null || stateFee === undefined ? '' : amountText(stateFee)]);
+  const note = [variant && `Вариант „${variant.label}“.`, info.stateFeeNote && `Държавна такса: ${info.stateFeeNote}.`, stateFee === 0 && 'Държавна такса не се дължи.'].filter(Boolean).join(' ');
+  return { lines, note };
+}
+
+async function offerDialog(id, extras, previous, service) {
   const rows = h('div', { class: 'stack-tight' });
   const addLine = (label = '', amount = '') => {
     const row = h('div', { class: 'line-editor', 'data-line': '' },
@@ -40,7 +54,9 @@ async function offerDialog(id, extras, previous) {
     rows.append(row);
   };
   const lines = previous?.lines.filter((l) => l.kind !== 'delivery') || [];
+  const fromCatalog = catalogLines(service);
   if (lines.length) lines.forEach((l) => addLine(l.label, amountText(l.amountCents)));
+  else if (fromCatalog.lines.length) fromCatalog.lines.forEach(([label, amount]) => addLine(label, amount));
   else { addLine('Възнаграждение'); addLine('Такса на институцията'); }
   const prevDelivery = new Map((previous?.lines || []).filter((l) => l.kind === 'delivery').map((l) => [l.method, l.amountCents]));
   const delivery = h('div', { class: 'stack-tight' }, extras.deliveryMethods.map((method, i) => {
@@ -55,6 +71,7 @@ async function offerDialog(id, extras, previous) {
     submitLabel: 'Изпратете офертата',
     fields: [
       h('p', { class: 'small muted' }, 'Сумите са в евро. Клиентът избира начин на получаване и приема офертата в портала.'),
+      !lines.length && fromCatalog.lines.length > 0 && h('p', { class: 'alert alert--warn small' }, `Попълнихме цените от каталога. ${fromCatalog.note} Проверете ги преди изпращане.`),
       h('fieldset', { class: 'stack-tight' }, h('legend', {}, 'Цена'), rows,
         h('button', { class: 'link-btn small', type: 'button', onclick: () => addLine() }, '+ Добавете ред')),
       h('fieldset', { class: 'stack-tight' }, h('legend', {}, 'Начини на получаване и доплащане'), delivery),
@@ -74,11 +91,11 @@ async function offerDialog(id, extras, previous) {
   });
 }
 
-function offersPanel(id, extras, reload) {
+function offersPanel(id, extras, reload, service) {
   const current = extras.offers[0];
   const add = h('button', {
     class: 'btn btn--small', type: 'button',
-    onclick: async () => { if (await offerDialog(id, extras, current)) { toast('Офертата е изпратена.'); await reload(); } },
+    onclick: async () => { if (await offerDialog(id, extras, current, service)) { toast('Офертата е изпратена.'); await reload(); } },
   }, icon('send', 16), current ? 'Нова оферта' : 'Изпратете оферта');
   return h('section', { class: 'card stack', 'aria-labelledby': 'offers-title' },
     h('div', { class: 'card__head card__head--plain' }, h('h2', { id: 'offers-title' }, 'Оферта и плащане'), add),
@@ -277,9 +294,9 @@ function submissionPanel(id, extras, reload) {
     extras.rating && h('p', { class: 'small' }, `Оценка от клиента: ${'★'.repeat(extras.rating.rating)}${'☆'.repeat(5 - extras.rating.rating)}${extras.rating.comment ? ` · „${extras.rating.comment}“` : ''}`));
 }
 
-export function requestPanels(id, extras, reload) {
+export function requestPanels(id, extras, reload, service) {
   return {
-    main: [offersPanel(id, extras, reload), generatedPanel(id, extras, reload)],
+    main: [offersPanel(id, extras, reload, service), generatedPanel(id, extras, reload)],
     side: [submissionPanel(id, extras, reload), shipmentsPanel(id, extras, reload)],
   };
 }
@@ -513,105 +530,267 @@ export async function viewReplies(page, { isAdmin }) {
 
 // --- Страница „Услуги“: конструктор ---
 
+const BUILDER_TABS = [['about', 'Описание'], ['price', 'Цена и срок'], ['form', 'Формуляр'], ['publish', 'Публикуване']];
+const STATUS_PILL = { Публикувана: 'Приета', Скрита: 'Отменена', Чернова: 'Изпратена' };
+const MAX_VARIANTS = 6;
+const daysText = (d) => (d === 0 ? 'в деня на подаване' : `до ${d} ${d === 1 ? 'ден' : 'дни'}`);
+const centsText = (c) => (c === null || c === undefined || c === '' ? '' : amountText(c));
+// Същото като parseAmount на сървъра: само за прегледа на живо.
+function toCents(value) {
+  const t = String(value || '').trim().replace(/\s/g, '').replace(',', '.');
+  if (!t) return null;
+  return /^\d{1,7}(\.\d{1,2})?$/.test(t) ? Math.round(Number(t) * 100) : NaN;
+}
+
 export async function viewServices(page, { isAdmin }) {
   const data = await api('/admin/services');
   let current = null;
-  const render = () => {
+  let tab = 'about';
+  let query = '';
+
+  // Всички услуги в един списък: основните (с или без промени) и тези от конструктора.
+  const entries = () => {
     const custom = new Map(data.services.map((s) => [s.serviceName, s]));
-    const list = h('div', { class: 'compact-list' },
-      data.services.map((s) => h('button', {
-        class: 'compact-row', type: 'button', style: 'width:100%;background:none;border-left:0;border-right:0;border-top:0;text-align:left;font:inherit;cursor:pointer',
-        'aria-current': current?.id === s.id ? 'true' : undefined,
-        onclick: () => { current = s; render(); },
-      }, h('span', { class: 'compact-row__main' }, h('strong', {}, s.serviceName), h('span', { class: 'small muted' }, `${s.serviceCategory} · ${s.fields.length} полета`)),
-      h('span', { class: 'pill', 'data-offer': s.serviceStatus === 'Публикувана' ? 'Приета' : s.serviceStatus === 'Скрита' ? 'Отменена' : 'Изпратена' }, s.serviceStatus))));
-    const builtIn = h('details', { class: 'card small' }, h('summary', {}, `Основен каталог (${data.builtIn.length})`),
-      h('ul', { class: 'stack-tight', style: 'margin-top:8px' }, data.builtIn.map((b) => h('li', { class: 'row row--between' },
-        h('span', {}, `${b.name} · `, h('span', { class: 'muted' }, b.category)),
-        isAdmin && !custom.has(b.name) && h('button', {
-          class: 'link-btn small', type: 'button',
-          onclick: () => { current = { serviceName: b.name, serviceCategory: b.category, serviceStatus: 'Публикувана', personTypes: data.personTypes, fields: [], checklist: [] }; render(); },
-        }, 'Допълнете'),
-        custom.has(b.name) && h('span', { class: 'muted' }, custom.get(b.name).serviceStatus)))));
+    const out = data.builtIn.map((b) => ({ name: b.name, category: b.category, builtIn: b, row: custom.get(b.name) || null }));
+    for (const s of data.services) if (!data.builtIn.some((b) => b.name === s.serviceName)) out.push({ name: s.serviceName, category: s.serviceCategory, builtIn: null, row: s });
+    return out;
+  };
+  const statusOf = (e) => (e.row ? e.row.serviceStatus : 'Основна');
+  const blank = (category) => ({
+    serviceName: '', serviceCategory: category || data.categories[0], serviceStatus: 'Чернова', personTypes: data.personTypes,
+    fields: [], checklist: [], variants: [], featured: false,
+  });
+  // Основна услуга без запис: попълваме от catalog.js, за да не се загубят таксата и описанието.
+  const fromBuiltIn = (b) => ({ ...blank(b.category), ...(b.info || {}), serviceName: b.name, serviceCategory: b.category, serviceStatus: 'Публикувана', fields: b.info?.fields || [] });
+  const open = (e) => { current = e.row || fromBuiltIn(e.builtIn); tab = 'about'; render(); };
+
+  const render = () => {
+    const all = entries();
+    const q = query.trim().toLocaleLowerCase('bg');
+    const shown = all.filter((e) => !q || `${e.name} ${e.category}`.toLocaleLowerCase('bg').includes(q));
+    const groups = new Map();
+    for (const e of shown) groups.set(e.category, [...(groups.get(e.category) || []), e]);
+    const search = h('input', {
+      type: 'search', value: query, placeholder: 'Търсете услуга', 'aria-label': 'Търсете услуга',
+      oninput: (ev) => { query = ev.target.value; const pos = ev.target.selectionStart; render(); const again = document.querySelector('.builder-list input[type=search]'); again?.focus(); again?.setSelectionRange(pos, pos); },
+    });
+    const counts = { published: all.filter((e) => ['Основна', 'Публикувана'].includes(statusOf(e))).length, drafts: all.filter((e) => statusOf(e) === 'Чернова').length, hidden: all.filter((e) => statusOf(e) === 'Скрита').length };
+    const list = h('section', { class: 'card card--list builder-list' },
+      h('div', { class: 'card__head stack-tight' }, h('h2', {}, 'Всички услуги'),
+        h('p', { class: 'small muted' }, `${counts.published} видими · ${counts.drafts} чернови · ${counts.hidden} скрити`), search),
+      shown.length ? [...groups].map(([category, items]) => h('div', { class: 'builder-list__group' },
+        h('div', { class: 'builder-list__cat' }, category),
+        items.map((e) => {
+          const st = statusOf(e);
+          const active = current && current.serviceName === e.name && current.serviceName;
+          return h('button', { class: 'builder-list__row', type: 'button', 'aria-current': active ? 'true' : undefined, onclick: () => open(e) },
+            h('span', { class: 'builder-list__name' }, e.name,
+              h('span', { class: 'small muted' }, e.builtIn ? (e.row ? 'основна, с промени' : 'основна') : `${e.row.fields.length} полета`)),
+            st === 'Основна' ? h('span', { class: 'pill' }, 'Видима') : h('span', { class: 'pill', 'data-offer': STATUS_PILL[st] }, st));
+        })))
+        : h('p', { class: 'small muted', style: 'padding:16px' }, 'Няма услуга с това име.'));
     page(
-      pageHead('Услуги', 'Добавяйте услуги, кой може да ги заявява и какво попълва клиентът. Публикуваните се виждат веднага в портала.',
-        isAdmin && h('button', {
-          class: 'btn btn--small', type: 'button',
-          onclick: () => { current = { serviceName: '', serviceCategory: data.categories[0], serviceStatus: 'Чернова', personTypes: data.personTypes, fields: [], checklist: [] }; render(); },
-        }, icon('plus', 16), 'Нова услуга')),
-      h('div', { class: 'split' },
-        h('div', { class: 'stack' }, current ? editor(current) : emptyState('doc', 'Изберете услуга', isAdmin ? 'Или създайте нова. Услуга от основния каталог може да допълните с полета или да скриете.' : '')),
-        h('aside', { class: 'stack' },
-          data.services.length > 0 && h('section', { class: 'card card--list' }, h('div', { class: 'card__head' }, h('h2', {}, 'От конструктора')), list),
-          builtIn)),
+      pageHead('Услуги', 'Каталогът, който виждат клиентите: описание, цени и държавни такси, варианти, формуляр. Промените се виждат в портала до минута.',
+        isAdmin && h('button', { class: 'btn btn--small', type: 'button', onclick: () => { current = blank(); tab = 'about'; render(); } }, icon('plus', 16), 'Нова услуга')),
+      h('div', { class: 'split split--builder' },
+        h('div', { class: 'stack' }, current ? editor(current) : emptyState('doc', 'Изберете услуга', isAdmin ? 'Изберете от списъка или създайте нова. Основна услуга може да допълните, да ѝ сложите цена и държавна такса или да я скриете.' : 'Изберете от списъка, за да видите настройките.')),
+        h('aside', { class: 'stack' }, list)),
     );
   };
 
   const editor = (s) => {
+    const isBuiltIn = data.builtIn.some((b) => b.name === s.serviceName) && !!s.serviceName;
     const alert = h('div', { 'aria-live': 'polite' });
+    const panels = {};
+    const tabButtons = {};
+    const showTab = (name) => {
+      tab = name;
+      for (const [key, panel] of Object.entries(panels)) panel.hidden = key !== name;
+      for (const [key, btn] of Object.entries(tabButtons)) btn.setAttribute('aria-selected', String(key === name));
+    };
+
+    // --- Описание ---
+    const categoryList = h('datalist', { id: 'service-categories' }, data.categories.map((c) => h('option', { value: c })));
+    panels.about = h('div', { class: 'stack', role: 'tabpanel' },
+      h('div', { class: 'grid-2' },
+        labeled('serviceName', 'Име на услугата', text('serviceName', s.serviceName, { maxlength: 100, readonly: isBuiltIn }), isBuiltIn ? 'основна услуга, името не се променя' : ''),
+        labeled('serviceCategory', 'Категория', h('input', { id: 'f-serviceCategory', name: 'serviceCategory', value: s.serviceCategory, list: 'service-categories', maxlength: 100, readonly: isBuiltIn }), 'изберете или напишете нова')),
+      categoryList,
+      labeled('description', 'Кратко описание', h('textarea', { id: 'f-description', name: 'description', rows: 2, maxlength: 2000, placeholder: 'Какво правим за клиента, с едно-две изречения' }, s.description || '')),
+      labeled('outcome', 'Какво получава клиентът', h('textarea', { id: 'f-outcome', name: 'outcome', rows: 2, maxlength: 600, placeholder: 'Например: Скица на имота в PDF с електронен подпис' }, s.outcome || '')),
+      labeled('keywords', 'Ключови думи за търсенето', text('keywords', s.keywords || '', { maxlength: 300, placeholder: 'скица, кадастър, имот' }), 'разделени със запетая'),
+      h('fieldset', { class: 'stack-tight' }, h('legend', {}, 'Кой може да я заявява'),
+        h('div', { class: 'row' }, data.personTypes.map((t) => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'personTypes', value: t, checked: (s.personTypes || []).includes(t) }), h('span', {}, t))))),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'requiresIdentity', checked: !!s.requiresIdentity }), h('span', {}, 'Изисква ЕГН/ЛНЧ (взема се от профила, с маскиране)')),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'featured', checked: !!s.featured }), h('span', {}, 'Често заявявана (показва се най-отгоре в каталога)')));
+
+    // --- Цена и срок ---
+    const preview = h('div', { class: 'builder-preview', 'aria-live': 'polite' });
+    const variantRows = h('div', { class: 'stack-tight' });
+    const addVariantBtn = h('button', { class: 'link-btn small', type: 'button', onclick: () => { addVariant(); updatePreview(); } }, '+ Добавете вариант');
+    const addVariant = (v = {}) => {
+      const row = h('div', { class: 'variant-row', 'data-variant': '' },
+        h('div', { class: 'field' }, h('input', { 'data-k': 'label', value: v.label || '', maxlength: 80, placeholder: 'Например Експресна', 'aria-label': 'Име на варианта' })),
+        h('div', { class: 'field' }, h('input', { 'data-k': 'fee', value: centsText(v.feeCents), inputmode: 'decimal', placeholder: 'БУЛАДМИН, €', 'aria-label': 'Цена на БУЛАДМИН за варианта' })),
+        h('div', { class: 'field' }, h('input', { 'data-k': 'stateFee', value: centsText(v.stateFeeCents), inputmode: 'decimal', placeholder: 'Държ. такса, €', 'aria-label': 'Държавна такса за варианта' })),
+        h('div', { class: 'field' }, h('input', { 'data-k': 'days', value: v.days ?? '', type: 'number', min: 0, max: 365, placeholder: 'Дни', 'aria-label': 'Срок в дни' })),
+        isAdmin && h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Премахнете варианта', onclick: () => { row.remove(); syncVariants(); updatePreview(); } }, icon('close', 16)));
+      variantRows.append(row);
+      syncVariants();
+    };
+    const syncVariants = () => { addVariantBtn.hidden = variantRows.children.length >= MAX_VARIANTS; };
+    panels.price = h('div', { class: 'stack', role: 'tabpanel' },
+      h('div', { class: 'grid-2' },
+        labeled('fee', 'Цена на БУЛАДМИН', text('fee', centsText(s.feeCents), { inputmode: 'decimal', placeholder: 'празно = по оферта' }), 'евро, „от“'),
+        labeled('legalDays', 'Срок в институцията', h('input', { id: 'f-legalDays', name: 'legalDays', type: 'number', min: 0, max: 365, value: s.legalDays ?? '' }), 'дни')),
+      h('fieldset', { class: 'stack-tight' }, h('legend', {}, 'Държавна такса'),
+        h('p', { class: 'small muted' }, 'Сумата, която клиентът плаща на институцията. Напишете 0, ако не се дължи такса, и оставете празно, ако зависи от случая.'),
+        h('div', { class: 'grid-2' },
+          labeled('stateFee', 'Сума', text('stateFee', centsText(s.stateFeeCents), { inputmode: 'decimal', placeholder: 'например 28,12' }), 'евро'),
+          labeled('stateFeeSource', 'Връзка към тарифата', text('stateFeeSource', s.stateFeeSource || '', { inputmode: 'url', placeholder: 'https://', maxlength: 400 }), 'по желание')),
+        labeled('stateFeeNote', 'Пояснение', text('stateFeeNote', s.stateFeeNote || '', { maxlength: 250, placeholder: 'Например: при електронно подаване, чл. 16а от Тарифата' }))),
+      h('fieldset', { class: 'stack-tight' }, h('legend', {}, 'Варианти'),
+        h('p', { class: 'small muted' }, `Например обикновена и експресна поръчка. Клиентът избира един във формуляра. Празна сума = същата като основната. До ${MAX_VARIANTS} варианта.`),
+        h('div', { class: 'variant-row variant-row--head small muted', 'aria-hidden': 'true' }, h('span', {}, 'Вариант'), h('span', {}, 'БУЛАДМИН'), h('span', {}, 'Държ. такса'), h('span', {}, 'Дни'), h('span', {})),
+        variantRows,
+        isAdmin && addVariantBtn),
+      h('div', { class: 'stack-tight' }, h('h3', { class: 'small-title' }, 'Както го вижда клиентът'), preview));
+    (s.variants || []).forEach(addVariant);
+
+    // --- Формуляр ---
     const fieldRows = h('div', { class: 'stack-tight' });
     const addField = (f = { label: '', type: 'text', required: false }) => {
-      const options = h('textarea', { name: 'options', rows: 2, placeholder: 'Възможностите, по една на ред', hidden: f.type !== 'select' }, (f.options || []).join('\n'));
-      const type = h('select', { name: 'type', 'aria-label': 'Вид поле', onchange: () => { options.hidden = type.value !== 'select'; } },
+      const options = h('textarea', { 'data-k': 'options', rows: 2, placeholder: 'Възможностите, по една на ред', hidden: f.type !== 'select', 'aria-label': 'Възможности' }, (f.options || []).join('\n'));
+      const type = h('select', { 'data-k': 'type', 'aria-label': 'Вид поле', onchange: () => { options.hidden = type.value !== 'select'; } },
         Object.entries(data.fieldTypes).map(([value, label]) => h('option', { value, selected: value === f.type }, label)));
-      const row = h('div', { class: 'card stack-tight', 'data-field': '', style: 'padding:10px' },
-        h('div', { class: 'line-editor', style: 'grid-template-columns:minmax(0,1fr) 160px 40px' },
-          h('div', { class: 'field' }, h('input', { name: 'label', value: f.label, maxlength: 100, placeholder: 'Например Регистрационен номер', 'aria-label': 'Име на полето' })),
+      const move = (dir) => {
+        const sibling = dir < 0 ? row.previousElementSibling : row.nextElementSibling;
+        if (sibling) (dir < 0 ? sibling.before(row) : sibling.after(row));
+      };
+      const row = h('div', { class: 'card stack-tight builder-field', 'data-field': '' },
+        h('div', { class: 'builder-field__line' },
+          h('div', { class: 'field' }, h('input', { 'data-k': 'label', value: f.label, maxlength: 100, placeholder: 'Например Регистрационен номер', 'aria-label': 'Име на полето' })),
           h('div', { class: 'field' }, type),
-          h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Премахнете полето', onclick: () => row.remove() }, icon('close', 16))),
-        options,
+          isAdmin && h('div', { class: 'row', style: 'gap:2px;flex-wrap:nowrap' },
+            h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Нагоре', onclick: () => move(-1) }, h('span', { 'aria-hidden': 'true' }, '↑')),
+            h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Надолу', onclick: () => move(1) }, h('span', { 'aria-hidden': 'true' }, '↓')),
+            h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Премахнете полето', onclick: () => row.remove() }, icon('close', 16)))),
+        h('div', { class: 'field' }, options),
         h('div', { class: 'row' },
-          h('label', { class: 'check small' }, h('input', { type: 'checkbox', name: 'required', checked: f.required }), h('span', {}, 'Задължително')),
-          h('input', { name: 'hint', value: f.hint || '', maxlength: 150, placeholder: 'Подсказка (по желание)', 'aria-label': 'Подсказка', style: 'flex:1;min-width:160px' })));
+          h('label', { class: 'check small' }, h('input', { type: 'checkbox', 'data-k': 'required', checked: !!f.required }), h('span', {}, 'Задължително')),
+          h('input', { 'data-k': 'hint', value: f.hint || '', maxlength: 150, placeholder: 'Подсказка (по желание)', 'aria-label': 'Подсказка', style: 'flex:1;min-width:160px' })));
       fieldRows.append(row);
     };
-    s.fields.forEach(addField);
-    const categoryList = h('datalist', { id: 'service-categories' }, data.categories.map((c) => h('option', { value: c })));
-    const form = h('form', { class: 'stack', novalidate: true },
-      h('div', { class: 'grid-2' },
-        labeled('serviceName', 'Име на услугата', text('serviceName', s.serviceName, { maxlength: 100, readonly: !isAdmin })),
-        labeled('serviceCategory', 'Категория', h('input', { id: 'f-serviceCategory', name: 'serviceCategory', value: s.serviceCategory, list: 'service-categories', maxlength: 100, readonly: !isAdmin }), 'изберете или напишете нова')),
-      categoryList,
-      labeled('description', 'Кратко описание за клиента', h('textarea', { id: 'f-description', name: 'description', rows: 2, maxlength: 2000 }, s.description || '')),
-      h('fieldset', { class: 'stack-tight' }, h('legend', {}, 'Кой може да я заявява'),
-        h('div', { class: 'row' }, data.personTypes.map((t) => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'personTypes', value: t, checked: s.personTypes.includes(t) }), h('span', {}, t))))),
-      h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'requiresIdentity', checked: s.requiresIdentity }), h('span', {}, 'Изисква ЕГН/ЛНЧ (взема се от профила, с маскиране)')),
-      h('div', { class: 'grid-2' },
-        labeled('fee', 'Ориентировъчна цена', text('fee', s.feeCents ? amountText(s.feeCents) : '', { inputmode: 'decimal', placeholder: '0,00' }), 'евро, „от“'),
-        labeled('legalDays', 'Срок на институцията', h('input', { id: 'f-legalDays', name: 'legalDays', type: 'number', min: 0, max: 365, value: s.legalDays ?? '' }), 'дни')),
-      labeled('checklist', 'Какво да подготви клиентът', h('textarea', { id: 'f-checklist', name: 'checklist', rows: 3, maxlength: 4000, placeholder: 'По един документ на ред' }, (s.checklist || []).join('\n'))),
+    (s.fields || []).forEach(addField);
+    panels.form = h('div', { class: 'stack', role: 'tabpanel' },
+      labeled('checklist', 'Какво да подготви клиентът', h('textarea', { id: 'f-checklist', name: 'checklist', rows: 4, maxlength: 4000, placeholder: 'По един документ на ред' }, (s.checklist || []).join('\n')), 'до 20 реда'),
       h('fieldset', { class: 'stack-tight' }, h('legend', {}, 'Полета във формуляра'),
-        h('p', { class: 'small muted' }, 'ЕГН и данни за плащане не се събират тук.'),
+        h('p', { class: 'small muted' }, isBuiltIn && !(s.fields || []).length
+          ? 'Без полета клиентът попълва формуляра, който услугата има в портала, или свободно описание.'
+          : 'ЕГН и данни за плащане не се събират тук.'),
         fieldRows,
-        isAdmin && h('button', { class: 'link-btn small', type: 'button', onclick: () => addField() }, '+ Добавете поле')),
-      labeled('serviceStatus', 'Статус', select('serviceStatus', data.statuses, s.serviceStatus, { disabled: !isAdmin }), '„Скрита“ скрива и услуга от основния каталог'),
-      alert,
-      isAdmin && h('div', { class: 'row' }, h('button', { class: 'btn', type: 'submit' }, 'Запазете')),
+        isAdmin && h('button', { class: 'link-btn small', type: 'button', onclick: () => addField() }, '+ Добавете поле')));
+
+    // --- Публикуване ---
+    const clientHref = `/uslugi.html#/usluga/${enc(s.serviceCategory)}/${enc(s.serviceName)}`;
+    panels.publish = h('div', { class: 'stack', role: 'tabpanel' },
+      labeled('serviceStatus', 'Статус', select('serviceStatus', data.statuses, s.serviceStatus)),
+      h('ul', { class: 'small muted stack-tight', style: 'margin:0;padding-left:18px' },
+        h('li', {}, '„Публикувана“: видима в каталога за всички, и без вход.'),
+        h('li', {}, '„Чернова“: виждат я само служителите тук.'),
+        h('li', {}, isBuiltIn ? '„Скрита“: махаме основната услуга от каталога.' : '„Скрита“: махаме я от каталога, заявките остават.')),
       s.id && h('p', { class: 'small muted' }, `Версия ${s.serviceVersion}${s.updatedBy ? ` · ${s.updatedBy}, ${formatTime(s.updatedAt)}` : ''}`));
+
+    const tabsNav = h('div', { class: 'tabs tabs--buttons', role: 'tablist' }, BUILDER_TABS.map(([key, label]) => {
+      tabButtons[key] = h('button', { type: 'button', role: 'tab', onclick: () => showTab(key) }, label);
+      return tabButtons[key];
+    }));
+    const body = h('fieldset', { class: 'builder-body', disabled: !isAdmin }, Object.values(panels));
+    const form = h('form', { class: 'stack', novalidate: true },
+      tabsNav, body, alert,
+      isAdmin && h('div', { class: 'row builder-actions' },
+        h('button', { class: 'btn', type: 'submit' }, s.id ? 'Запазете промените' : isBuiltIn ? 'Запазете (създава запис за услугата)' : 'Създайте услугата'),
+        h('button', { class: 'btn btn--ghost', type: 'button', onclick: () => { current = null; render(); } }, 'Затворете')));
+
+    const readVariants = () => [...variantRows.querySelectorAll('[data-variant]')].map((row, i) => {
+      const v = {};
+      row.querySelectorAll('[data-k]').forEach((input) => { input.name = `variants.${i}.${input.dataset.k}`; v[input.dataset.k] = input.value; });
+      return v;
+    });
+    function updatePreview() {
+      const el = form.elements;
+      const fee = toCents(el.fee.value);
+      const stateFee = toCents(el.stateFee.value);
+      const money = (c, empty) => (c === null ? empty : Number.isNaN(c) ? 'невярна сума' : eur(c));
+      const variants = readVariants().filter((v) => v.label.trim());
+      const total = fee !== null && !Number.isNaN(fee) && stateFee !== null && !Number.isNaN(stateFee) ? fee + stateFee : null;
+      const rows = [
+        ['Услугата на БУЛАДМИН', money(fee, 'по оферта')],
+        ['Държавна такса', stateFee === 0 ? 'не се дължи' : money(stateFee, el.stateFeeNote.value.trim() ? 'по тарифа' : 'посочва се в офертата')],
+        total !== null && ['Общо ориентировъчно', eur(total), 'price-table__total'],
+        ['Срок в институцията', el.legalDays.value !== '' ? daysText(Number(el.legalDays.value)) : '—'],
+      ].filter(Boolean);
+      preview.replaceChildren(
+        h('table', { class: 'price-table' },
+          h('tbody', {}, rows.map(([k, v, cls]) => h('tr', { class: cls }, h('th', { scope: 'row' }, k), h('td', {}, v)))),
+          el.stateFeeNote.value.trim() && h('caption', { class: 'price-table__note' }, `Държавна такса: ${el.stateFeeNote.value.trim()}`)),
+        variants.length > 0 && h('table', { class: 'variants-table' },
+          h('thead', {}, h('tr', {}, h('th', {}, 'Вариант'), h('th', {}, 'БУЛАДМИН'), h('th', {}, 'Държ. такса'), h('th', {}, 'Срок'))),
+          h('tbody', {}, variants.map((v) => {
+            const vf = toCents(v.fee); const vs = toCents(v.stateFee);
+            return h('tr', {}, h('td', {}, v.label), h('td', {}, money(vf ?? fee, 'по оферта')), h('td', {}, vs === 0 ? 'не се дължи' : money(vs ?? stateFee, '—')), h('td', {}, (v.days || el.legalDays.value) !== '' ? daysText(Number(v.days || el.legalDays.value)) : '—'));
+          }))),
+        !s.id && !isBuiltIn ? null : s.serviceStatus === 'Публикувана' || (!s.id && isBuiltIn)
+          ? h('a', { class: 'link-btn small', href: clientHref, target: '_blank', rel: 'noopener' }, 'Вижте страницата в каталога ↗')
+          : null);
+    }
+    panels.price.addEventListener('input', updatePreview);
+
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const el = form.elements;
-      const body = {
+      const fieldEls = [...form.querySelectorAll('[data-field]')];
+      const payload = {
         serviceName: el.serviceName.value, serviceCategory: el.serviceCategory.value, description: el.description.value,
+        outcome: el.outcome.value, keywords: el.keywords.value, featured: el.featured.checked,
         personTypes: [...form.querySelectorAll('input[name=personTypes]:checked')].map((i) => i.value),
-        requiresIdentity: el.requiresIdentity.checked, fee: el.fee.value, legalDays: el.legalDays.value, checklist: el.checklist.value,
+        requiresIdentity: el.requiresIdentity.checked,
+        fee: el.fee.value, stateFee: el.stateFee.value, stateFeeNote: el.stateFeeNote.value, stateFeeSource: el.stateFeeSource.value,
+        legalDays: el.legalDays.value, checklist: el.checklist.value,
+        variants: readVariants(),
         serviceStatus: el.serviceStatus.value,
-        fields: [...form.querySelectorAll('[data-field]')].map((row) => ({
-          label: row.querySelector('[name=label]').value, type: row.querySelector('[name=type]').value,
-          required: row.querySelector('[name=required]').checked, hint: row.querySelector('[name=hint]').value,
-          options: row.querySelector('[name=options]').value,
-        })),
+        fields: fieldEls.map((row, i) => {
+          const f = {};
+          row.querySelectorAll('[data-k]').forEach((input) => { input.name = `fields.${i}.${input.dataset.k}`; f[input.dataset.k] = input.type === 'checkbox' ? input.checked : input.value; });
+          return f;
+        }),
       };
+      if (!payload.personTypes.length) { showTab('about'); showError(alert, 'Изберете поне един вид лице, което може да заявява услугата.'); return; }
       try {
-        const res = s.id ? await api(`/admin/services/${enc(s.id)}`, { method: 'PATCH', body }) : await api('/admin/services', { method: 'POST', body });
+        const res = s.id ? await api(`/admin/services/${enc(s.id)}`, { method: 'PATCH', body: payload }) : await api('/admin/services', { method: 'POST', body: payload });
         toast('Услугата е запазена.');
-        const fresh = await api('/admin/services');
-        Object.assign(data, fresh);
+        Object.assign(data, await api('/admin/services'));
         current = data.services.find((x) => x.id === res.service.id) || null;
         render();
-      } catch (err) { showFieldErrors(form, err.fields); showError(alert, err.message); }
+      } catch (err) {
+        const names = Object.keys(err.fields || {});
+        const firstEl = names.map((n) => form.elements[n]).find(Boolean);
+        const panel = firstEl?.closest?.('[role=tabpanel]');
+        const key = Object.entries(panels).find(([, p]) => p === panel)?.[0];
+        if (key) showTab(key);
+        showFieldErrors(form, err.fields);
+        showError(alert, err.message);
+      }
     });
-    return h('section', { class: 'card stack' }, form);
+
+    showTab(tab);
+    updatePreview();
+    const st = s.id ? s.serviceStatus : isBuiltIn ? 'Основна' : 'Нова';
+    return h('section', { class: 'card stack builder' },
+      h('div', { class: 'row row--between' },
+        h('div', {}, h('p', { class: 'eyebrow' }, s.serviceCategory || 'Нова услуга'), h('h2', {}, s.serviceName || 'Нова услуга')),
+        h('span', { class: 'pill', 'data-offer': STATUS_PILL[st] }, st === 'Основна' ? 'Основна, видима' : st)),
+      form);
   };
   render();
 }
