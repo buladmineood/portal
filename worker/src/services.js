@@ -5,7 +5,7 @@ import { HttpError } from './errors.js';
 import { parseAmount } from './blanki.js';
 import { clean } from './validate.js';
 import { FORM_KINDS, PREFILL, readFormDefinition } from './formdef.js';
-import { DAILY_CHECKS, diff, publicLink, requesterHeaders, snapshot, suggestion as suggest } from './iisda.js';
+import { DAILY_CHECKS, diff, requesterHeaders, snapshot, suggestion as suggest } from './iisda.js';
 
 const IMPORT_KEY = 'catalog';
 const IMPORT_CHUNK = 10;
@@ -69,7 +69,6 @@ export function serviceInfo(s) {
     keywords: s.keywords || '',
     featured: s.featured === 'Да',
     legalDays: s.legalDays ? Number(s.legalDays) : null,
-    iisda: publicLink(parse(s.iisda, null)),
   };
 }
 
@@ -475,8 +474,7 @@ export function createServices(deps) {
       if (body.apply === true) {
         const suggestion = suggest(fresh);
         if (suggestion.stateFeeCents !== null) patch.stateFeeCents = String(suggestion.stateFeeCents);
-        patch.stateFeeNote = suggestion.stateFeeNote;
-        if (suggestion.stateFeeSource) patch.stateFeeSource = suggestion.stateFeeSource;
+        if (suggestion.stateFeeNote) patch.stateFeeNote = suggestion.stateFeeNote;
         if (suggestion.legalDays !== null) patch.legalDays = String(suggestion.legalDays);
         const variants = parse(s.variants, []);
         if (variants.length) {

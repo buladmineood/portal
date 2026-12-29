@@ -1,7 +1,7 @@
 // Раздел „Адм. регистър“ в конструктора на услуги: търсене в Административния регистър (ИИСДА), избор на
 // администрацията, преглед на таксите, срока и образците и попълване на услугата с тях.
 // След запазване връзката остава и всяка нощ проверяваме за промени; откритите се приемат или пренебрегват тук.
-import { api, formatTime, h, icon, toast } from './core.js?v=9b4bf8c580';
+import { api, formatTime, h, icon, toast } from './core.js?v=1e9a7e8a1c';
 
 const enc = encodeURIComponent;
 const eur = (cents) => `${(Number(cents || 0) / 100).toLocaleString('bg-BG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;

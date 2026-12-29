@@ -235,3 +235,12 @@ test('страници за търсачките: категория, услуг
   assert.match(gone.data, /noindex/);
   assert.ok(!(await api('GET', '/sitemap.xml')).data.includes(`/${slug}<`));
 });
+
+test('IBAN: кирилица, която изглежда като латиница, и невидими знаци от копиране се приемат; грешката е конкретна', async () => {
+  const { normalizeIban, ibanProblem } = await import('../src/settings.js');
+  assert.equal(normalizeIban('ВG80 ВNВG 9661 1020 3456 78'), 'BG80BNBG96611020345678');
+  assert.equal(normalizeIban('BG80BNBG96611020345678\u200b'), 'BG80BNBG96611020345678');
+  assert.equal(normalizeIban('BG80BNBG96611020345679'), null);
+  assert.match(ibanProblem('BG80BNBG96611020345679'), /Контролните цифри/);
+  assert.match(ibanProblem('BG80BNBG9661102034567'), /22 знака/);
+});

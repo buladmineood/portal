@@ -6,14 +6,30 @@ import { clean, isValidEik } from './validate.js';
 const CACHE_MS = 30 * 1000;
 
 // IBAN: проверка по ISO 13616 (mod 97). Връща нормализирания вид без интервали или null.
-export function normalizeIban(value) {
-  const iban = String(value || '').replace(/[\s-]/g, '').toUpperCase();
-  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(iban)) return null;
-  if (iban.startsWith('BG') && iban.length !== 22) return null;
+// Кирилица, която изглежда като латиница (при българска клавиатурна подредба се пише „В“ вместо „B“).
+const LOOKALIKE = { А: 'A', В: 'B', С: 'C', Е: 'E', Н: 'H', К: 'K', М: 'M', О: 'O', Р: 'P', Т: 'T', Х: 'X', У: 'Y', І: 'I' };
+// Махат се интервали, тирета, точки и невидими знаци (идват при копиране от банката или от PDF).
+const ibanText = (value) => String(value || '').toUpperCase().replace(/[АВСЕНКМОРТХУІ]/g, (c) => LOOKALIKE[c]).replace(/[^A-Z0-9]/g, '');
+const ibanChecks = (iban) => {
   const digits = (iban.slice(4) + iban.slice(0, 4)).replace(/[A-Z]/g, (c) => String(c.charCodeAt(0) - 55));
   let rest = 0;
   for (const d of digits) rest = (rest * 10 + Number(d)) % 97;
-  return rest === 1 ? iban : null;
+  return rest === 1;
+};
+export function normalizeIban(value) {
+  const iban = ibanText(value);
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(iban)) return null;
+  if (iban.startsWith('BG') && iban.length !== 22) return null;
+  return ibanChecks(iban) ? iban : null;
+}
+// Защо IBAN не се приема: казваме конкретно, за да се поправи лесно.
+export function ibanProblem(value) {
+  const iban = ibanText(value);
+  if (/[^\x00-\x7F]/.test(String(value).replace(/[\s\u00a0\u200b-\u200d\ufeff]/g, '').replace(/[АВСЕНКМОРТХУІавсенкмортхуі]/g, ''))) return 'IBAN съдържа букви на кирилица. Напишете го с латински букви.';
+  if (!/^[A-Z]{2}/.test(iban)) return 'IBAN започва с код на държавата, например BG.';
+  if (iban.startsWith('BG') && iban.length !== 22) return `Българският IBAN има 22 знака, а този има ${iban.length}. Проверете дали не липсва или не е излишна цифра.`;
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(iban)) return 'IBAN е с неправилен вид: две букви, две цифри и после буквите и цифрите на сметката.';
+  return 'Контролните цифри на IBAN не съвпадат. Вероятно има сбъркана или разменена цифра; сравнете го с документа от банката.';
 }
 export const formatIban = (iban) => iban.replace(/(.{4})/g, '$1 ').trim();
 
@@ -72,8 +88,8 @@ export function createSettings(deps) {
     const errors = {};
     const raw = clean(body.iban, 40);
     const iban = raw ? normalizeIban(raw) : '';
-    if (raw && !iban) errors.iban = 'IBAN не е валиден. Проверете буквите и цифрите.';
-    const bic = clean(body.bic, 11).toUpperCase();
+    if (raw && !iban) errors.iban = ibanProblem(raw);
+    const bic = ibanText(clean(body.bic, 20)).slice(0, 11);
     if (bic && !/^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(bic)) errors.bic = 'BIC е 8 или 11 знака, например UNCRBGSF.';
     const out = { iban: iban || '', holder: clean(body.holder, 150), bank: clean(body.bank, 100), bic };
     if (iban && !out.holder) errors.holder = 'Напишете титуляря на сметката.';
