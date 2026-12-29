@@ -353,9 +353,7 @@ export function createIisda({ env = {}, fetchImpl = (...a) => fetch(...a), now =
     return d ? { ...d, batch: ident(batch) } : null;
   }
 
-  // Редовете за много администрации. Зареждат се на части (CHUNK_OFFICES) и се пазят за час,
-  // за да не се питат отново при запазването на услугата.
-  const rowCache = globalThis.caches?.default || null;
+  // Редовете за много администрации. Зареждат се на части (CHUNK_OFFICES): по една заявка навън на администрация.
   const rowKey = (number, batch) => `https://iisda.cache/row/${num(number)}/${ident(batch)}`;
   async function officeRows(number, list, { fresh = false } = {}) {
     const out = new Array(list.length).fill(null);
@@ -363,11 +361,7 @@ export function createIisda({ env = {}, fetchImpl = (...a) => fetch(...a), now =
     for (let i = 0; i < list.length; i++) {
       const key = rowKey(number, list[i]);
       const m = fresh ? null : memory.get(key);
-      let hit = m && now().getTime() - m.at < 3600000 ? m.row : null;
-      if (!hit && !fresh && rowCache) {
-        const res = await rowCache.match(key).catch(() => null);
-        if (res) hit = await res.json().catch(() => null);
-      }
+      const hit = m && now().getTime() - m.at < 3600000 ? m.row : null;
       if (hit) out[i] = hit; else todo.push(i);
     }
     // По няколко едновременно, за да не претоварим регистъра.
@@ -378,7 +372,6 @@ export function createIisda({ env = {}, fetchImpl = (...a) => fetch(...a), now =
         out[i] = row;
         const key = rowKey(number, list[i]);
         memory.set(key, { at: now().getTime(), row });
-        if (rowCache) await rowCache.put(key, new Response(JSON.stringify(row), { headers: { 'cache-control': 'max-age=3600', 'content-type': 'application/json' } })).catch(() => {});
       }));
     }
     return out;
