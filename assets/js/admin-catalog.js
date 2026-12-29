@@ -2,7 +2,7 @@
 // категории, кодове за отстъпка и данните на БУЛАДМИН с банковата сметка.
 import {
   api, confirmDialog, emptyState, formatDate, formatTime, formDialog, h, icon, pageHead, showError, showFieldErrors, toast,
-} from './core.js?v=ad280c871b';
+} from './core.js?v=29d7e9fff6';
 
 const enc = encodeURIComponent;
 const uid = (prefix) => `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -275,13 +275,13 @@ export async function orgSettingsCard({ isAdmin }) {
     h('fieldset', { class: 'stack-tight' }, h('legend', {}, 'Данни на фирмата'),
       h('p', { class: 'small muted' }, 'Влизат в бланките (договор, пълномощно) и в писмата до клиентите.'),
       input('company.name', 'Наименование', c.name, { maxlength: 150 }),
+      input('company.email', 'Имейл на фирмата', c.email, { type: 'email', maxlength: 120, placeholder: 'например office@buladmin.eu', autocomplete: 'email' }, 'за контакт; с него се представяме пред Административния регистър'),
+      !c.email && h('p', { class: 'small field-warn' }, 'Попълнете имейла: от 01.06.2027 Административният регистър отказва заявки без него.'),
       h('div', { class: 'grid-2' },
         input('company.eik', 'ЕИК', c.eik, { inputmode: 'numeric', maxlength: 13 }),
         input('company.vatNumber', 'ДДС номер', c.vatNumber, { maxlength: 20, placeholder: 'BG…' }, 'ако има')),
       input('company.address', 'Адрес на управление', c.address, { maxlength: 250 }),
-      h('div', { class: 'grid-2' },
-        input('company.manager', 'Представляващ', c.manager, { maxlength: 150 }),
-        input('company.email', 'Имейл за контакт', c.email, { type: 'email', maxlength: 120 }, 'с него се представяме пред Административния регистър'))),
+      input('company.manager', 'Представляващ', c.manager, { maxlength: 150 })),
     h('fieldset', { class: 'stack-tight' }, h('legend', {}, 'Известия'),
       input('company.notifyEmail', 'Имейл за известия', c.notifyEmail, { maxlength: 250, placeholder: 'празно = до всички администратори' }, 'промени в Административния регистър; няколко адреса се разделят със запетая')),
     h('fieldset', { class: 'stack-tight' }, h('legend', {}, 'Банкова сметка за преводи'),
@@ -314,5 +314,11 @@ export async function orgSettingsCard({ isAdmin }) {
       toast('Данните са запазени.');
     } catch (err) { showFieldErrors(form, err.fields); showError(alert, err.message); }
   });
+  // Дошли от предупреждение „Попълнете сега“: показваме и маркираме полето.
+  const focus = sessionStorage.getItem('focus-field');
+  if (focus) {
+    sessionStorage.removeItem('focus-field');
+    setTimeout(() => { const el = form.elements[focus]; if (el) { el.scrollIntoView({ block: 'center' }); el.focus(); } }, 100);
+  }
   return h('section', { class: 'card stack', id: 'org' }, h('h2', { class: 'card__title' }, 'БУЛАДМИН и банкова сметка'), form);
 }

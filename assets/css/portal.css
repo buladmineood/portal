@@ -1199,3 +1199,4 @@ a.cat-list__item { text-decoration: none; }
 .doc-links { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .doc-links li { display: flex; gap: 8px; align-items: center; }
 .iisda-detail fieldset .check { display: flex; }
+.field-warn { margin: -4px 0 0; color: var(--gold-ink); font-weight: 600; }
