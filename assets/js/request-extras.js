@@ -1,7 +1,7 @@
 // Клиентът по заявката: оферта, плащане, документи за подпис, доставка, подаване в институция и оценка.
 import {
   api, confirmDialog, copyButton, formatDate, formatTime, h, icon, showError, showFieldErrors, toast,
-} from './core.js?v=ed135d9db3';
+} from './core.js?v=c8f67d3d20';
 
 export const eur = (cents) => `${(Number(cents || 0) / 100).toLocaleString('bg-BG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
 const enc = encodeURIComponent;
@@ -121,7 +121,7 @@ function paymentCard(id, payments, bank) {
   const waiting = payments.filter((p) => p.paymentStatus === 'Чака плащане');
   const paid = payments.filter((p) => p.paymentStatus === 'Платено');
   if (!waiting.length && !paid.length) return null;
-  return h('section', { class: `card stack ${waiting.length ? 'card--attention' : ''}`, 'aria-labelledby': 'pay-title' },
+  return h('section', { class: `card stack ${waiting.length ? 'card--attention' : ''}`, id: 'pay', 'aria-labelledby': 'pay-title' },
     h('h2', { id: 'pay-title', class: 'card__title' }, 'Плащане'),
     waiting.map((p) => h('div', { class: 'stack-tight' },
       h('p', {}, h('strong', {}, eur(p.amountCents)), ` · ${p.payMethod} · чакаме плащането`),
@@ -186,7 +186,8 @@ function shipmentCard(shipments) {
     shipments.map((s) => h('div', { class: 'stack-tight' },
       h('div', { class: 'row row--between' },
         h('strong', {}, [s.courier, s.deliveryMethod].filter(Boolean).join(' · ')),
-        h('span', { class: 'pill', 'data-ship': s.shipmentStatus }, s.shipmentStatus)),
+        !shipSteps(s) && h('span', { class: 'pill', 'data-ship': s.shipmentStatus }, s.shipmentStatus)),
+      shipSteps(s),
       h('p', { class: 'small muted' }, s.officeName || s.address || ''),
       s.trackingNumber && h('p', { class: 'row-tight' }, `Товарителница ${s.trackingNumber}`, copyButton(s.trackingNumber, 'Копирайте номера'),
         s.trackingUrl && h('a', { href: s.trackingUrl, target: '_blank', rel: 'noopener noreferrer' }, 'Проследете')))));
@@ -201,25 +202,85 @@ function submissionCard(sub) {
       sub.incomingNumber && [h('dt', {}, 'Входящ номер'), h('dd', { class: 'row-tight' }, sub.incomingNumber, copyButton(sub.incomingNumber, 'Копирайте номера'))],
       h('dt', {}, 'На'), h('dd', {}, formatDate(sub.submittedAt)),
       sub.expectedBy && [h('dt', {}, 'Срок по закон'), h('dd', {}, `${sub.legalDays} дни, до ${formatDate(sub.expectedBy)}`)]),
+    deadline(sub),
     h('p', { class: 'small muted' }, 'Срокът се определя от институцията. Проверяваме редовно и ще Ви пишем, когато има отговор.'));
 }
+
+// „Ден 4 от 7“: колко от срока по закон е минал. Броят се календарни дни от подаването.
+function deadline(sub) {
+  const total = Number(sub.legalDays);
+  if (!sub.submittedAt || !sub.expectedBy || !(total > 0)) return null;
+  const DAY = 24 * 3600 * 1000;
+  const start = new Date(String(sub.submittedAt).slice(0, 10)).getTime();
+  const today = new Date(new Date().toISOString().slice(0, 10)).getTime();
+  const day = Math.max(0, Math.round((today - start) / DAY));
+  const left = total - day;
+  const label = left > 0 ? `остават ${left} ${left === 1 ? 'ден' : 'дни'}` : left === 0 ? 'срокът изтича днес' : 'срокът по закон изтече, проверяваме';
+  return h('div', { class: 'deadline' },
+    h('div', { class: 'row row--between small' }, h('strong', {}, `Ден ${Math.min(day, total)} от ${total}`), h('span', { class: left < 0 ? 'deadline__late' : 'muted' }, label)),
+    h('div', { class: 'deadline__bar', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': total, 'aria-valuenow': Math.min(day, total), 'aria-label': 'Изминали дни от срока' },
+      h('span', { style: `width:${Math.min(100, Math.round((day / total) * 100))}%` })));
+}
+
+// Етапите на пратката за клиента. Върната и отказана пратка показват само статуса.
+const SHIP_STEPS = { 'До офис на куриер': ['Чака', 'Изпратена', 'В офис', 'Доставена'], default: ['Чака', 'Изпратена', 'Доставена'] };
+const SHIP_LABEL = { Чака: 'Подготвяме', Създадена: 'Подготвяме', Изпратена: 'Изпратена', 'В офис': 'В офиса', Доставена: 'Получена' };
+function shipSteps(s) {
+  const steps = SHIP_STEPS[s.deliveryMethod] || SHIP_STEPS.default;
+  const status = s.shipmentStatus === 'Създадена' ? 'Чака' : s.shipmentStatus;
+  const current = steps.indexOf(status);
+  if (current < 0) return null;
+  return h('ol', { class: 'stages stages--compact', 'aria-label': `Пратка: ${SHIP_LABEL[status]}` }, steps.map((st, i) => h('li', { class: i < current || (i === current && st === 'Доставена') ? 'is-done' : i === current ? 'is-current' : '' },
+    h('span', { class: 'stages__bar', 'aria-hidden': 'true' }),
+    h('span', { class: 'stages__label' }, SHIP_LABEL[st]))));
+}
+
+// „Три стъпки, и започваме работа“: оферта, документи за подпис, плащане.
+function stepsCard(extras) {
+  if (!extras.offers.length) return null;
+  const offer = extras.offers.find((o) => o.offerStatus === 'Изпратена') || extras.offers.find((o) => o.offerStatus === 'Приета') || extras.offers[0];
+  const accepted = offer.offerStatus === 'Приета';
+  const toSign = extras.generated.filter((g) => g.signStatus === 'Чака').length;
+  const paid = extras.payments.some((p) => p.paymentStatus === 'Платено');
+  const waitingPay = extras.payments.find((p) => p.paymentStatus === 'Чака плащане');
+  const steps = [
+    { name: 'Оферта', href: '#offer', done: accepted, current: offer.offerStatus === 'Изпратена',
+      text: accepted ? `Приета на ${formatDate(offer.acceptedAt)}` : offer.offerStatus === 'Изпратена' ? `Чака Вашия отговор до ${formatDate(offer.validUntil)}` : offer.offerStatus },
+    { name: 'Договор и пълномощно', href: '#sign', done: !toSign && (extras.generated.length > 0 || (accepted && paid)), current: toSign > 0,
+      text: toSign ? `${toSign} ${toSign === 1 ? 'документ чака' : 'документа чакат'} подпис` : extras.generated.length ? 'Подписани' : accepted && paid ? 'Не са нужни за тази заявка' : 'Ако са нужни, ще ги подготвим тук' },
+    { name: 'Плащане', href: '#pay', done: paid, current: !!waitingPay && !paid,
+      text: paid ? 'Платено' : waitingPay ? `${eur(waitingPay.amountCents)}, чакаме превода` : 'След приемането на офертата' },
+  ];
+  const left = steps.filter((s) => !s.done).length;
+  return h('section', { class: 'card stack-tight', 'aria-labelledby': 'steps-title' },
+    h('div', { class: 'row row--between' },
+      h('h2', { id: 'steps-title', class: 'card__title' }, left ? 'Три стъпки, и започваме работа' : 'Всичко от Ваша страна е готово'),
+      h('span', { class: 'small muted' }, `${3 - left} от 3`)),
+    h('ol', { class: 'next-steps' }, steps.map((s, i) => h('li', { class: s.done ? 'is-done' : s.current ? 'is-current' : '' },
+      h('span', { class: 'next-steps__mark', 'aria-hidden': 'true' }, s.done ? icon('tick', 14) : String(i + 1)),
+      h('span', {}, s.current ? h('a', { href: s.href, onclick: (e) => { e.preventDefault(); document.querySelector(s.href)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, h('strong', {}, s.name)) : h('strong', {}, s.name),
+        h('span', { class: 'small muted' }, s.text))))));
+}
+
+const RATING_WORDS = ['Слабо', 'Задоволително', 'Добре', 'Много добре', 'Отлично'];
 
 function ratingCard(id, extras, reload) {
   if (extras.rating) {
     return h('section', { class: 'card stack-tight' },
       h('h2', { class: 'card__title' }, 'Вашата оценка'),
-      h('p', { class: 'stars', 'aria-label': `${extras.rating.rating} от 5` }, '★'.repeat(extras.rating.rating), h('span', { class: 'muted' }, '★'.repeat(5 - extras.rating.rating))),
+      h('p', { class: 'stars', 'aria-label': `${extras.rating.rating} от 5, ${RATING_WORDS[extras.rating.rating - 1]}` }, '★'.repeat(extras.rating.rating), h('span', { class: 'muted' }, '★'.repeat(5 - extras.rating.rating))),
       extras.rating.comment && h('p', { class: 'small muted' }, extras.rating.comment));
   }
   if (!extras.canRate) return null;
   const alert = h('div', { 'aria-live': 'polite' });
+  const word = h('span', { class: 'stars-word', 'aria-live': 'polite' });
   const form = h('form', { class: 'stack-tight', novalidate: true },
-    h('fieldset', { class: 'stars-input' }, h('legend', {}, 'Как се справихме?'),
+    h('div', { class: 'row' }, h('fieldset', { class: 'stars-input' }, h('legend', {}, 'Как се справихме?'),
       [5, 4, 3, 2, 1].map((n) => [
-        h('input', { type: 'radio', name: 'rating', value: String(n), id: `star-${n}` }),
-        h('label', { for: `star-${n}`, title: `${n} от 5` }, '★', h('span', { class: 'sr-only' }, `${n} от 5`)),
-      ])),
-    h('div', { class: 'field' }, h('label', { for: 'x-comment' }, 'Коментар (по желание)'), h('textarea', { id: 'x-comment', name: 'comment', maxlength: 1000, rows: 2 })),
+        h('input', { type: 'radio', name: 'rating', value: String(n), id: `star-${n}`, onchange: () => { word.textContent = RATING_WORDS[n - 1]; } }),
+        h('label', { for: `star-${n}`, title: RATING_WORDS[n - 1] }, '★', h('span', { class: 'sr-only' }, `${n} от 5, ${RATING_WORDS[n - 1]}`)),
+      ])), word),
+    h('div', { class: 'field' }, h('label', { for: 'x-comment' }, 'Какво да направим по-добре?', h('span', { class: 'field__hint' }, ' (по желание)')), h('textarea', { id: 'x-comment', name: 'comment', maxlength: 1000, rows: 2 })),
     alert,
     h('div', { class: 'row' }, h('button', { class: 'btn btn--small', type: 'submit' }, 'Изпратете оценката')));
   form.addEventListener('submit', async (event) => {
@@ -242,6 +303,7 @@ export function clientCards(id, extras, reload, client) {
   const latest = active || extras.offers.find((o) => o.offerStatus === 'Приета') || extras.offers[0];
   return {
     main: [
+      stepsCard(extras),
       latest && offerCard(id, latest, extras, reload, client),
       paymentCard(id, extras.payments, extras.bank),
       generatedCard(id, extras.generated, reload),

@@ -227,6 +227,13 @@
       { "name": "templateIds", "label": "Бланки към офертата", "kind": "multiline" },
       { "name": "defaultFeeCents", "label": "Възнаграждение по подразбиране (евроценти)", "kind": "text" },
       { "name": "legalDays", "label": "Срок на институцията (дни)", "kind": "text" },
+      { "name": "stateFeeCents", "label": "Държавна такса (евроценти)", "kind": "text" },
+      { "name": "stateFeeNote", "label": "Държавна такса: уточнение", "kind": "text" },
+      { "name": "stateFeeSource", "label": "Държавна такса: източник (тарифа)", "kind": "text" },
+      { "name": "variants", "label": "Варианти и цени (JSON)", "kind": "multiline" },
+      { "name": "outcome", "label": "Какво получава клиентът", "kind": "multiline" },
+      { "name": "keywords", "label": "Думи за търсене", "kind": "text" },
+      { "name": "featured", "label": "Често заявявана", "kind": "choice", "choices": ["Да", "Не"] },
       { "name": "serviceVersion", "label": "Версия", "kind": "text" },
       { "name": "serviceStatus", "label": "Състояние", "kind": "choice", "choices": ["Чернова", "Публикувана", "Скрита"], "indexed": true },
       { "name": "updatedBy", "label": "Променил", "kind": "text" }

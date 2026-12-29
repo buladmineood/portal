@@ -1,10 +1,14 @@
-import { api, contactFields, fatal, formValues, h, identityFields, mount, showError, showFieldErrors } from './core.js?v=ed135d9db3';
+import { api, contactFields, fatal, formValues, h, identityFields, mount, showError, showFieldErrors } from './core.js?v=c8f67d3d20';
+
+// Ако човекът е дошъл от каталога, след регистрацията продължава от същата услуга.
+const nextParam = new URLSearchParams(location.search).get('next') || '';
+const next = /^#\/(new|usluga|for)\/[A-Za-z0-9%._~\-/]{1,400}$/.test(nextParam) ? nextParam : '';
 
 async function init() {
   const me = await api('/me');
   if (!me.authenticated) return location.replace('/');
   if (me.operator) return location.replace('/admin.html');
-  if (me.client) return location.replace('/account.html');
+  if (me.client) return location.replace(`/account.html${next}`);
 
   const main = mount({ user: me.identity.email || me.identity.name });
   const alert = h('div', { 'aria-live': 'polite' });
@@ -57,7 +61,7 @@ async function init() {
     submit.disabled = true;
     try {
       await api('/register', { method: 'POST', body: { ...values, consent: form.elements.consent.checked } });
-      location.replace('/account.html');
+      location.replace(`/account.html${next}`);
     } catch (err) {
       showFieldErrors(form, err.fields);
       showError(alert, err.message);

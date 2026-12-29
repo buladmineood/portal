@@ -862,8 +862,8 @@ export const pageHead = (title, subtitle, ...actions) => h('header', { class: 'p
 
 // --- Рамка на приложението ---
 
-export function mountShell({ tag, user, detail, nav, layout, menu }) {
-  if (layout === 'top') return mountTopShell({ user, detail, nav, menu });
+export function mountShell({ tag, user, detail, nav, layout, menu, guest }) {
+  if (layout === 'top') return mountTopShell({ user, detail, nav, menu, guest });
   const main = h('main', { class: 'app__main', id: 'main', tabindex: '-1' });
   main.addEventListener('input', markDirty);
   const navList = h('ul', { class: 'app__nav-list' });
@@ -955,14 +955,14 @@ export function mountShell({ tag, user, detail, nav, layout, menu }) {
   };
 }
 
-function mountTopShell({ user, detail, nav, menu = () => [] }) {
+function mountTopShell({ user, detail, nav, menu = () => [], guest = false }) {
   const main = h('main', { class: 'top-main', id: 'main', tabindex: '-1' });
   main.addEventListener('input', markDirty);
   const navList = h('ul', { class: 'topbar__list' });
   const menuList = h('ul', { class: 'usermenu__list' });
   const liveText = h('span', {}, 'Обновява се автоматично');
   const live = h('p', { class: 'usermenu__live', role: 'status' }, h('span', { class: 'live-dot', 'aria-hidden': 'true' }), liveText);
-  const userMenu = h('details', { class: 'usermenu' },
+  const userMenu = guest ? h('div', { class: 'usermenu usermenu--guest' }, window.baTheme?.button('icon-btn'), h('a', { class: 'btn btn--small', href: '/' }, 'Вход')) : h('details', { class: 'usermenu' },
     h('summary', { 'aria-label': `Меню на профила: ${user}` },
       h('span', { class: 'usermenu__text' }, h('strong', {}, user), detail && h('span', {}, detail)),
       h('span', { class: 'avatar', 'aria-hidden': 'true' }, initials(user)),
@@ -974,7 +974,7 @@ function mountTopShell({ user, detail, nav, menu = () => [] }) {
         h('button', { class: 'btn btn--ghost btn--small', type: 'button', onclick: logout }, icon('logout', 18), 'Изход')),
       live));
   document.addEventListener('click', (event) => {
-    if (userMenu.open && !userMenu.contains(event.target)) userMenu.open = false;
+    if (!guest && userMenu.open && !userMenu.contains(event.target)) userMenu.open = false;
   });
   userMenu.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && userMenu.open) {

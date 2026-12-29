@@ -233,3 +233,67 @@ test('конструктор: услуга само за фирми се зая�
   const denied = await api('POST', '/api/requests', { as: 'bob', body: { serviceCategory: 'Обслужване на фирми', service: 'Годишен отчет', details: 'Отчет за 2026 г.', companyId: cid } });
   assert.equal(denied.status, 422);
 });
+
+test('каталог: държавна такса, варианти и подробности за основните услуги', async () => {
+  const { api, store } = setup();
+  // Основните услуги идват с проверената държавна такса от тарифата.
+  let meta = (await api('GET', '/api/meta')).data;
+  const ood = meta.serviceInfo['Регистрация на ООД или ЕООД'];
+  assert.equal(ood.stateFeeCents, 2812);
+  assert.match(ood.stateFeeSource, /^https:\/\/www\.registryagency\.bg\//);
+  assert.equal(ood.featured, true);
+  assert.ok(ood.checklist.length > 0);
+  assert.equal(meta.serviceInfo['Промени по партидата на ООД или ЕООД'].stateFeeCents, 767);
+
+  // Списъкът за конструктора дава подробностите на основните услуги за попълване.
+  const list = (await api('GET', '/api/admin/services', { as: 'op' })).data;
+  assert.equal(list.builtIn.find((b) => b.name === 'Регистрация на ООД или ЕООД').info.stateFeeCents, 2812);
+
+  // Проверка на сумите, връзката и вариантите.
+  const base = { serviceName: 'Скица експрес', serviceCategory: 'Имоти', personTypes: ['Физическо лице'], serviceStatus: 'Публикувана', fee: '20', legalDays: 7 };
+  const bad = await api('POST', '/api/admin/services', { as: 'op', body: {
+    ...base, stateFee: 'десет', stateFeeSource: 'http://example.com',
+    variants: [{ label: 'Бърза', fee: 'x', days: 400 }, { label: '' }],
+  } });
+  assert.equal(bad.status, 422);
+  const errs = bad.data.error.fields;
+  for (const k of ['stateFee', 'stateFeeSource', 'variants.0.fee', 'variants.0.days', 'variants.1.label']) assert.ok(errs[k], k);
+  const dup = await api('POST', '/api/admin/services', { as: 'op', body: { ...base, variants: [{ label: 'Бърза' }, { label: 'Бърза' }] } });
+  assert.equal(dup.status, 422);
+  assert.ok(dup.data.error.fields.variants);
+  const many = await api('POST', '/api/admin/services', { as: 'op', body: { ...base, variants: Array.from({ length: 7 }, (_, i) => ({ label: `В${i}` })) } });
+  assert.equal(many.status, 422);
+
+  const created = await api('POST', '/api/admin/services', { as: 'op', body: {
+    ...base, stateFee: '10,00', stateFeeNote: 'по тарифата на АГКК', stateFeeSource: 'https://www.cadastre.bg/', outcome: 'Скица в PDF', keywords: 'скица, кадастър', featured: true,
+    variants: [{ label: 'Обикновена', fee: '', stateFee: '', days: '' }, { label: 'Експресна', fee: '35', stateFee: '20', days: 1 }],
+  } });
+  assert.equal(created.status, 201);
+  meta = (await api('GET', '/api/meta')).data;
+  const info = meta.serviceInfo['Скица експрес'];
+  assert.equal(info.stateFeeCents, 1000);
+  assert.equal(info.feeCents, 2000);
+  assert.equal(info.featured, true);
+  assert.equal(info.outcome, 'Скица в PDF');
+  assert.deepEqual(info.variants, [
+    { label: 'Обикновена', feeCents: null, stateFeeCents: null, days: null },
+    { label: 'Експресна', feeCents: 3500, stateFeeCents: 2000, days: 1 },
+  ]);
+
+  // Клиентът трябва да избере съществуващ вариант; изборът влиза в описанието.
+  await register(api, 'alice');
+  const req = { serviceCategory: 'Имоти', service: 'Скица експрес', details: 'Скица на апартамент в София.' };
+  const none = await api('POST', '/api/requests', { as: 'alice', body: req });
+  assert.equal(none.status, 422);
+  assert.ok(none.data.error.fields.variant);
+  assert.equal((await api('POST', '/api/requests', { as: 'alice', body: { ...req, variant: 'Светкавична' } })).status, 422);
+  const ok = await api('POST', '/api/requests', { as: 'alice', body: { ...req, variant: 'Експресна' } });
+  assert.equal(ok.status, 201);
+  assert.match(store.tables.requests[0].details, /^Вариант: Експресна\nСкица на апартамент/);
+
+  // Скрита основна услуга изчезва и от подробностите.
+  await api('POST', '/api/admin/services', { as: 'op', body: { serviceName: 'Регистрация на ООД или ЕООД', serviceCategory: 'Търговски регистър', serviceStatus: 'Скрита' } });
+  meta = (await api('GET', '/api/meta')).data;
+  assert.equal(meta.serviceInfo['Регистрация на ООД или ЕООД'], undefined);
+  assert.ok(!meta.catalog.some((c) => c.services.includes('Регистрация на ООД или ЕООД')));
+});

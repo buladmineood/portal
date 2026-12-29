@@ -120,3 +120,14 @@ test('тих вход без сесия в id се връща към форма�
   assert.equal(sessionOf(res), undefined);
 });
 
+
+test('след вход от каталога клиентът се връща на услугата, но никога на чужд адрес', async () => {
+  const next = '#/new/%D0%98%D0%BC%D0%BE%D1%82%D0%B8/%D0%9A%D0%B0%D0%B4%D0%B0%D1%81%D1%82%D1%80%D0%B0%D0%BB%D0%BD%D0%B8';
+  const s = setup();
+  assert.equal((await login(s, `?next=${encodeURIComponent(next)}`)).res.headers.get('location'), `/register.html?next=${encodeURIComponent(next)}`);
+  const known = setup({ clients: [klient({})] });
+  assert.equal((await login(known, `?next=${encodeURIComponent(next)}`)).res.headers.get('location'), `/account.html${next}`);
+  for (const bad of ['https://zlo.example/', '//zlo.example', '#/requests', '#/new/<script>', 'javascript:alert(1)']) {
+    assert.equal((await login(setup({ clients: [klient({})] }), `?next=${encodeURIComponent(bad)}`)).res.headers.get('location'), '/account.html');
+  }
+});
