@@ -30,7 +30,8 @@
       { "name": "address", "label": "Адрес", "kind": "text" },
       { "name": "consentAt", "label": "Съгласие на", "kind": "date" },
       { "name": "consentVersion", "label": "Версия на политиката", "kind": "text" },
-      { "name": "buladminId", "label": "Свързан общ вход", "kind": "text", "indexed": true }
+      { "name": "buladminId", "label": "Свързан общ вход", "kind": "text", "indexed": true },
+      { "name": "reminderDays", "label": "Напомняне преди изтичане (дни)", "kind": "text" }
     ]
   },
   "requests": {
@@ -49,7 +50,20 @@
       { "name": "formData", "label": "Данни от формата", "kind": "multiline" },
       { "name": "requestStatus", "label": "Статус", "kind": "choice", "choices": ["Нова", "Уточняване", "Подготвена", "Подадена", "Проследява се", "Получена", "Отказана"], "indexed": true },
       { "name": "assignedTo", "label": "Отговорен оператор", "kind": "text", "indexed": true },
-      { "name": "department", "label": "Отдел", "kind": "text", "indexed": true }
+      { "name": "department", "label": "Отдел", "kind": "text", "indexed": true },
+      { "name": "offerId", "label": "Текуща оферта", "kind": "text" },
+      { "name": "paymentStatus", "label": "Плащане", "kind": "choice", "choices": ["Няма", "Чака плащане", "Платено", "Възстановено"], "indexed": true },
+      { "name": "deliveryMethod", "label": "Начин на получаване", "kind": "choice", "choices": ["Изтегляне от портала", "До офис на куриер", "До адрес", "От офиса на БУЛАДМИН"] },
+      { "name": "institution", "label": "Институция", "kind": "text" },
+      { "name": "incomingNumber", "label": "Входящ номер в институцията", "kind": "text" },
+      { "name": "submittedAt", "label": "Подадена в институцията на", "kind": "date" },
+      { "name": "legalDays", "label": "Срок на институцията (дни)", "kind": "text" },
+      { "name": "expectedBy", "label": "Очакван отговор до", "kind": "date" },
+      { "name": "nextCheckAt", "label": "Следваща проверка", "kind": "date" },
+      { "name": "rating", "label": "Оценка (1–5)", "kind": "text" },
+      { "name": "ratingComment", "label": "Коментар към оценката", "kind": "multiline" },
+      { "name": "ratedAt", "label": "Оценена на", "kind": "date" },
+      { "name": "companyId", "label": "Фирма от „Моите фирми“", "kind": "text", "indexed": true }
     ]
   },
   "events": {
@@ -105,7 +119,10 @@
       { "name": "docStatus", "label": "Статус", "kind": "choice", "choices": ["Изискан", "Изпратен", "Нужна корекция", "Приет", "Отменен"], "indexed": true },
       { "name": "round", "label": "Опит", "kind": "text" },
       { "name": "reason", "label": "Причина за корекция", "kind": "multiline" },
-      { "name": "requestedBy", "label": "Изискал", "kind": "text" }
+      { "name": "requestedBy", "label": "Изискал", "kind": "text" },
+      { "name": "dueAt", "label": "Срок за клиента", "kind": "date" },
+      { "name": "remindedAt", "label": "Последно напомняне", "kind": "date" },
+      { "name": "reminderCount", "label": "Брой напомняния", "kind": "text" }
     ]
   },
   "files": {
@@ -123,7 +140,12 @@
       { "name": "round", "label": "Опит", "kind": "text" },
       { "name": "fileStatus", "label": "Статус", "kind": "choice", "choices": ["Чернова", "Изпратен", "Заменен", "Изтрит"], "indexed": true },
       { "name": "source", "label": "Изпратен от", "kind": "choice", "choices": ["Клиент", "Оператор"] },
-      { "name": "sentBy", "label": "Оператор", "kind": "text" }
+      { "name": "sentBy", "label": "Оператор", "kind": "text" },
+      { "name": "fileCategory", "label": "Вид в „Документи“", "kind": "choice", "choices": ["По заявка", "Личен", "От бланка", "Фактура"] },
+      { "name": "docType", "label": "Вид документ", "kind": "text" },
+      { "name": "expiresAt", "label": "Валиден до", "kind": "date" },
+      { "name": "expiryRemindedAt", "label": "Напомнено за изтичане", "kind": "date" },
+      { "name": "templateDocId", "label": "Документ от бланка", "kind": "text" }
     ]
   },
   "departments": {
@@ -187,6 +209,251 @@
       { "name": "googleId", "label": "Свързан Google", "kind": "text", "indexed": true },
       { "name": "microsoftId", "label": "Свързан Microsoft", "kind": "text", "indexed": true },
       { "name": "buladminId", "label": "Свързан общ вход", "kind": "text", "indexed": true }
+    ]
+  },
+  "services": {
+    "title": "Портал - Услуги",
+    "titleLabel": "ID услуга",
+    "columns": [
+      { "name": "createdAt", "label": "Създадена", "kind": "date" },
+      { "name": "updatedAt", "label": "Обновена", "kind": "date" },
+      { "name": "serviceName", "label": "Наименование", "kind": "text" },
+      { "name": "serviceCategory", "label": "Категория", "kind": "text", "indexed": true },
+      { "name": "description", "label": "Описание за клиента", "kind": "multiline" },
+      { "name": "personTypes", "label": "Кой може да заявява", "kind": "multiline" },
+      { "name": "requiresIdentity", "label": "Изисква ЕГН/ЛНЧ", "kind": "choice", "choices": ["Да", "Не"] },
+      { "name": "formSchema", "label": "Полета на формуляра (JSON)", "kind": "multiline" },
+      { "name": "checklist", "label": "Документи от клиента (JSON)", "kind": "multiline" },
+      { "name": "templateIds", "label": "Бланки към офертата", "kind": "multiline" },
+      { "name": "defaultFeeCents", "label": "Възнаграждение по подразбиране (евроценти)", "kind": "text" },
+      { "name": "legalDays", "label": "Срок на институцията (дни)", "kind": "text" },
+      { "name": "serviceVersion", "label": "Версия", "kind": "text" },
+      { "name": "serviceStatus", "label": "Състояние", "kind": "choice", "choices": ["Чернова", "Публикувана", "Скрита"], "indexed": true },
+      { "name": "updatedBy", "label": "Променил", "kind": "text" }
+    ]
+  },
+  "offers": {
+    "title": "Портал - Оферти",
+    "titleLabel": "ID оферта",
+    "columns": [
+      { "name": "createdAt", "label": "Създадена", "kind": "date" },
+      { "name": "updatedAt", "label": "Обновена", "kind": "date" },
+      { "name": "requestId", "label": "Номер на заявка", "kind": "text", "indexed": true },
+      { "name": "clientId", "label": "ID клиент", "kind": "text", "indexed": true },
+      { "name": "offerStatus", "label": "Статус", "kind": "choice", "choices": ["Чернова", "Изпратена", "Приета", "Отказана", "Изтекла", "Отменена"], "indexed": true },
+      { "name": "offerLines", "label": "Редове (JSON)", "kind": "multiline" },
+      { "name": "totalCents", "label": "Общо (евроценти)", "kind": "text" },
+      { "name": "currency", "label": "Валута", "kind": "choice", "choices": ["EUR"] },
+      { "name": "deliveryMethod", "label": "Начин на получаване", "kind": "choice", "choices": ["Изтегляне от портала", "До офис на куриер", "До адрес", "От офиса на БУЛАДМИН"] },
+      { "name": "validUntil", "label": "Важи до", "kind": "date" },
+      { "name": "sentBy", "label": "Изпратил", "kind": "text" },
+      { "name": "sentAt", "label": "Изпратена на", "kind": "date" },
+      { "name": "acceptedAt", "label": "Приета на", "kind": "date" },
+      { "name": "declineReason", "label": "Причина за отказ", "kind": "multiline" }
+    ]
+  },
+  "payments": {
+    "title": "Портал - Плащания",
+    "titleLabel": "ID плащане",
+    "columns": [
+      { "name": "createdAt", "label": "Създадено", "kind": "date" },
+      { "name": "updatedAt", "label": "Обновено", "kind": "date" },
+      { "name": "requestId", "label": "Номер на заявка", "kind": "text", "indexed": true },
+      { "name": "clientId", "label": "ID клиент", "kind": "text", "indexed": true },
+      { "name": "offerId", "label": "ID оферта", "kind": "text", "indexed": true },
+      { "name": "payMethod", "label": "Начин", "kind": "choice", "choices": ["Карта", "Банков превод", "В брой"] },
+      { "name": "provider", "label": "Платежен оператор", "kind": "text" },
+      { "name": "providerSessionId", "label": "Сесия при оператора", "kind": "text", "indexed": true },
+      { "name": "providerPaymentId", "label": "Плащане при оператора", "kind": "text", "indexed": true },
+      { "name": "paymentStatus", "label": "Статус", "kind": "choice", "choices": ["Създадено", "Чака плащане", "Платено", "Неуспешно", "Отказано", "Възстановено", "Частично възстановено"], "indexed": true },
+      { "name": "amountCents", "label": "Сума (евроценти)", "kind": "text" },
+      { "name": "currency", "label": "Валута", "kind": "choice", "choices": ["EUR"] },
+      { "name": "refundedCents", "label": "Възстановено (евроценти)", "kind": "text" },
+      { "name": "paidAt", "label": "Платено на", "kind": "date" },
+      { "name": "failureReason", "label": "Причина за неуспех", "kind": "text" },
+      { "name": "bankReference", "label": "Основание за превод", "kind": "text" },
+      { "name": "confirmedBy", "label": "Потвърдил превода", "kind": "text" },
+      { "name": "invoiceNumber", "label": "Номер на фактура", "kind": "text", "indexed": true },
+      { "name": "invoiceFileId", "label": "Файл на фактурата", "kind": "text" }
+    ]
+  },
+  "paymentEvents": {
+    "title": "Портал - Платежни събития",
+    "titleLabel": "ID събитие при оператора",
+    "columns": [
+      { "name": "receivedAt", "label": "Получено", "kind": "date" },
+      { "name": "provider", "label": "Платежен оператор", "kind": "text" },
+      { "name": "paymentId", "label": "ID плащане", "kind": "text", "indexed": true },
+      { "name": "eventType", "label": "Вид събитие", "kind": "text" },
+      { "name": "processed", "label": "Обработено", "kind": "choice", "choices": ["Да", "Не"], "indexed": true },
+      { "name": "error", "label": "Грешка", "kind": "text" }
+    ]
+  },
+  "templates": {
+    "title": "Портал - Бланки",
+    "titleLabel": "ID бланка",
+    "columns": [
+      { "name": "createdAt", "label": "Създадена", "kind": "date" },
+      { "name": "updatedAt", "label": "Обновена", "kind": "date" },
+      { "name": "templateName", "label": "Наименование", "kind": "text" },
+      { "name": "templateCategory", "label": "Вид", "kind": "choice", "choices": ["Договор", "Пълномощно", "Протокол", "Оферта", "Декларация", "Информация", "Друго"], "indexed": true },
+      { "name": "content", "label": "Текст на черновата", "kind": "multiline" },
+      { "name": "publishedVersion", "label": "Версия в сила", "kind": "text" },
+      { "name": "signMethod", "label": "Как се подписва", "kind": "choice", "choices": ["Евротръст", "B-Trust", "КЕП", "Нотариална заверка", "На хартия", "Потвърждение в портала", "Без подпис"] },
+      { "name": "services", "label": "Използва се в услуги", "kind": "multiline" },
+      { "name": "templateStatus", "label": "Състояние", "kind": "choice", "choices": ["Чернова", "Публикувана", "Архивирана"], "indexed": true },
+      { "name": "updatedBy", "label": "Променил", "kind": "text" }
+    ]
+  },
+  "templateVersions": {
+    "title": "Портал - Версии на бланки",
+    "titleLabel": "ID версия",
+    "columns": [
+      { "name": "templateId", "label": "ID бланка", "kind": "text", "indexed": true },
+      { "name": "templateVersion", "label": "Версия", "kind": "text" },
+      { "name": "content", "label": "Текст", "kind": "multiline" },
+      { "name": "publishedAt", "label": "Публикувана на", "kind": "date" },
+      { "name": "publishedBy", "label": "Публикувал", "kind": "text" }
+    ]
+  },
+  "generated": {
+    "title": "Портал - Документи от бланки",
+    "titleLabel": "ID документ",
+    "columns": [
+      { "name": "createdAt", "label": "Създаден", "kind": "date" },
+      { "name": "updatedAt", "label": "Обновен", "kind": "date" },
+      { "name": "requestId", "label": "Номер на заявка", "kind": "text", "indexed": true },
+      { "name": "clientId", "label": "ID клиент", "kind": "text", "indexed": true },
+      { "name": "templateId", "label": "ID бланка", "kind": "text", "indexed": true },
+      { "name": "templateVersion", "label": "Версия на бланката", "kind": "text" },
+      { "name": "docTitle", "label": "Заглавие", "kind": "text" },
+      { "name": "driveItemId", "label": "Файл", "kind": "text" },
+      { "name": "genStatus", "label": "Статус", "kind": "choice", "choices": ["Чернова", "Изпратен", "Подписан", "Отменен"], "indexed": true },
+      { "name": "signMethod", "label": "Как се подписва", "kind": "choice", "choices": ["Евротръст", "B-Trust", "КЕП", "Нотариална заверка", "На хартия", "Потвърждение в портала", "Без подпис"] },
+      { "name": "signStatus", "label": "Подпис", "kind": "choice", "choices": ["Не е нужен", "Чака", "Изпратен за подпис", "Подписан", "Отказан", "Изтекъл"] },
+      { "name": "signProvider", "label": "Доставчик на подписа", "kind": "text" },
+      { "name": "signRequestId", "label": "Заявка за подпис при доставчика", "kind": "text", "indexed": true },
+      { "name": "signedAt", "label": "Подписан на", "kind": "date" },
+      { "name": "signedBy", "label": "Подписал", "kind": "text" },
+      { "name": "signedFileId", "label": "Подписан файл", "kind": "text" },
+      { "name": "signEvidence", "label": "Доказателство за подписа", "kind": "multiline" }
+    ]
+  },
+  "shipments": {
+    "title": "Портал - Доставки",
+    "titleLabel": "ID доставка",
+    "columns": [
+      { "name": "createdAt", "label": "Създадена", "kind": "date" },
+      { "name": "updatedAt", "label": "Обновена", "kind": "date" },
+      { "name": "requestId", "label": "Номер на заявка", "kind": "text", "indexed": true },
+      { "name": "clientId", "label": "ID клиент", "kind": "text", "indexed": true },
+      { "name": "direction", "label": "Посока", "kind": "choice", "choices": ["До клиента", "От клиента"] },
+      { "name": "deliveryMethod", "label": "Начин", "kind": "choice", "choices": ["До офис на куриер", "До адрес", "От офиса на БУЛАДМИН"] },
+      { "name": "courier", "label": "Куриер", "kind": "choice", "choices": ["Еконт", "Спиди", "Друг"], "indexed": true },
+      { "name": "officeCode", "label": "Код на офиса при куриера", "kind": "text" },
+      { "name": "officeName", "label": "Офис", "kind": "text" },
+      { "name": "address", "label": "Адрес", "kind": "multiline" },
+      { "name": "recipientName", "label": "Получател", "kind": "text" },
+      { "name": "recipientPhone", "label": "Телефон на получателя", "kind": "text" },
+      { "name": "courierShipmentId", "label": "ID на пратката при куриера", "kind": "text", "indexed": true },
+      { "name": "trackingNumber", "label": "Номер на товарителница", "kind": "text", "indexed": true },
+      { "name": "shipmentStatus", "label": "Статус", "kind": "choice", "choices": ["Чака", "Създадена", "Изпратена", "В офис", "Доставена", "Върната", "Отказана"], "indexed": true },
+      { "name": "costCents", "label": "Цена (евроценти)", "kind": "text" },
+      { "name": "labelFileId", "label": "Файл на товарителницата", "kind": "text" },
+      { "name": "statusAt", "label": "Статусът е от", "kind": "date" },
+      { "name": "lastSyncAt", "label": "Последна проверка при куриера", "kind": "date" }
+    ]
+  },
+  "bookings": {
+    "title": "Портал - Разговори",
+    "titleLabel": "ID разговор",
+    "columns": [
+      { "name": "createdAt", "label": "Създаден", "kind": "date" },
+      { "name": "requestId", "label": "Номер на заявка", "kind": "text", "indexed": true },
+      { "name": "clientId", "label": "ID клиент", "kind": "text", "indexed": true },
+      { "name": "operatorName", "label": "Служител", "kind": "text" },
+      { "name": "startsAt", "label": "Начало", "kind": "date" },
+      { "name": "durationMin", "label": "Минути", "kind": "text" },
+      { "name": "callChannel", "label": "Как", "kind": "choice", "choices": ["Телефон", "Google Meet"] },
+      { "name": "bookingStatus", "label": "Статус", "kind": "choice", "choices": ["Запазен", "Проведен", "Отменен", "Неявил се"], "indexed": true },
+      { "name": "bookingRef", "label": "Номер в БУЛАДМИН Booking", "kind": "text", "indexed": true },
+      { "name": "notes", "label": "Бележка от разговора", "kind": "multiline" }
+    ]
+  },
+  "replies": {
+    "title": "Портал - Готови отговори",
+    "titleLabel": "ID отговор",
+    "columns": [
+      { "name": "createdAt", "label": "Създаден", "kind": "date" },
+      { "name": "updatedAt", "label": "Обновен", "kind": "date" },
+      { "name": "replyName", "label": "Наименование", "kind": "text" },
+      { "name": "service", "label": "Услуга", "kind": "text", "indexed": true },
+      { "name": "content", "label": "Текст", "kind": "multiline" },
+      { "name": "isActive", "label": "Активен", "kind": "choice", "choices": ["Да", "Не"] },
+      { "name": "updatedBy", "label": "Променил", "kind": "text" }
+    ]
+  },
+  "companies": {
+    "title": "Портал - Фирми",
+    "titleLabel": "ID фирма",
+    "columns": [
+      { "name": "createdAt", "label": "Добавена", "kind": "date" },
+      { "name": "updatedAt", "label": "Обновена", "kind": "date" },
+      { "name": "eik", "label": "ЕИК / код по БУЛСТАТ", "kind": "text", "indexed": true },
+      { "name": "companyName", "label": "Наименование", "kind": "text" },
+      { "name": "registry", "label": "Регистър", "kind": "choice", "choices": ["Търговски регистър", "БУЛСТАТ"] },
+      { "name": "ownerClientId", "label": "Собственик в портала", "kind": "text", "indexed": true },
+      { "name": "watchTR", "label": "Следи Търговския регистър", "kind": "choice", "choices": ["Да", "Не"] },
+      { "name": "watchBulstat", "label": "Следи БУЛСТАТ", "kind": "choice", "choices": ["Да", "Не"] },
+      { "name": "watchEmail", "label": "Имейл при промяна", "kind": "choice", "choices": ["Да", "Не"] },
+      { "name": "snapshot", "label": "Последни данни (JSON)", "kind": "multiline" },
+      { "name": "lastCheckedAt", "label": "Последна проверка", "kind": "date" },
+      { "name": "lastChangeAt", "label": "Последна промяна", "kind": "date" }
+    ]
+  },
+  "members": {
+    "title": "Портал - Достъп до фирми",
+    "titleLabel": "ID достъп",
+    "columns": [
+      { "name": "createdAt", "label": "Създаден", "kind": "date" },
+      { "name": "companyId", "label": "ID фирма", "kind": "text", "indexed": true },
+      { "name": "clientId", "label": "ID клиент", "kind": "text", "indexed": true },
+      { "name": "inviteEmail", "label": "Поканен имейл", "kind": "text", "indexed": true },
+      { "name": "memberRole", "label": "Права", "kind": "choice", "choices": ["Собственик", "Заявява и плаща", "Само преглед"] },
+      { "name": "memberStatus", "label": "Състояние", "kind": "choice", "choices": ["Поканен", "Активен", "Отказан", "Премахнат"], "indexed": true },
+      { "name": "invitedBy", "label": "Поканил", "kind": "text" },
+      { "name": "inviteTokenHash", "label": "Хеш на поканата", "kind": "text", "indexed": true },
+      { "name": "inviteExpires", "label": "Поканата изтича", "kind": "date" },
+      { "name": "acceptedAt", "label": "Приета на", "kind": "date" }
+    ]
+  },
+  "registerChanges": {
+    "title": "Портал - Промени в регистрите",
+    "titleLabel": "ID промяна",
+    "columns": [
+      { "name": "detectedAt", "label": "Открита", "kind": "date" },
+      { "name": "companyId", "label": "ID фирма", "kind": "text", "indexed": true },
+      { "name": "eik", "label": "ЕИК / код по БУЛСТАТ", "kind": "text", "indexed": true },
+      { "name": "source", "label": "Регистър", "kind": "choice", "choices": ["Търговски регистър", "БУЛСТАТ"] },
+      { "name": "changedField", "label": "Поле", "kind": "text" },
+      { "name": "oldValue", "label": "Беше", "kind": "multiline" },
+      { "name": "newValue", "label": "Сега", "kind": "multiline" },
+      { "name": "registeredAt", "label": "Вписана на", "kind": "date" },
+      { "name": "reviewStatus", "label": "Преглед", "kind": "choice", "choices": ["Нова", "Потвърдена от клиента", "Съмнителна", "Прегледана"], "indexed": true },
+      { "name": "acknowledgedAt", "label": "Прегледана на", "kind": "date" }
+    ]
+  },
+  "reminders": {
+    "title": "Портал - Напомняния",
+    "titleLabel": "ID напомняне",
+    "columns": [
+      { "name": "createdAt", "label": "Създадено", "kind": "date" },
+      { "name": "reminderKind", "label": "Вид", "kind": "choice", "choices": ["Изискан документ", "Изтичащ документ", "Оферта", "Подпис", "Плащане", "Проверка в институция"], "indexed": true },
+      { "name": "targetId", "label": "ID на записа", "kind": "text", "indexed": true },
+      { "name": "clientId", "label": "ID клиент", "kind": "text", "indexed": true },
+      { "name": "dueAt", "label": "Срок", "kind": "date" },
+      { "name": "sentAt", "label": "Изпратено", "kind": "date" },
+      { "name": "channel", "label": "Канал", "kind": "choice", "choices": ["Имейл", "В портала"] }
     ]
   }
 }
