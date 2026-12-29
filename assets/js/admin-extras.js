@@ -2,9 +2,9 @@
 // Отделно: страниците „Бланки“ и „Готови отговори“ и допълненията към таблото.
 import {
   api, confirmDialog, emptyState, formatDate, formatTime, formDialog, h, icon, pageHead, showError, showFieldErrors, timeAgo, toast,
-} from './core.js?v=0dedcd02ab';
-import { formEditor, legacyToForm } from './admin-catalog.js?v=0dedcd02ab';
-import { iisdaPanel, requesterAlert } from './admin-iisda.js?v=0dedcd02ab';
+} from './core.js?v=315cb5f69b';
+import { formEditor, legacyToForm } from './admin-catalog.js?v=315cb5f69b';
+import { iisdaPanel, requesterAlert } from './admin-iisda.js?v=315cb5f69b';
 
 const enc = encodeURIComponent;
 export const eur = (cents) => `${(Number(cents || 0) / 100).toLocaleString('bg-BG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
@@ -43,8 +43,34 @@ function catalogLines(service) {
   const lines = [['Възнаграждение на БУЛАДМИН', fee === null || fee === undefined ? '' : amountText(fee), false]];
   if (stateFee !== 0) lines.push(['Държавна такса', stateFee === null || stateFee === undefined ? '' : amountText(stateFee), true]);
   const note = [variant && `Вариант „${variant.label}“.`, info.stateFeeNote && `Държавна такса: ${info.stateFeeNote}.`, stateFee === 0 && 'Държавна такса не се дължи.'].filter(Boolean).join(' ');
+  // Пакет: по ред за всяко нещо, което клиентът е отбелязал като нужно.
+  const need = [...String(service.details || '').matchAll(/^— Нужно: (.+)$/gm)].map((m) => m[1].trim());
+  const items = (info.packageItems || []).filter((x) => need.includes(x.label));
+  if (items.length) {
+    const out = fee === null || fee === undefined ? [] : [['Възнаграждение на БУЛАДМИН (пакет)', amountText(fee), false]];
+    for (const x of items) {
+      out.push([x.label, x.feeCents === null || x.feeCents === undefined ? '' : amountText(x.feeCents), false]);
+      if (x.stateFeeCents !== 0) out.push([`Държавна такса: ${x.label}`, x.stateFeeCents === null || x.stateFeeCents === undefined ? '' : amountText(x.stateFeeCents), true]);
+    }
+    if (stateFee) out.push(['Държавна такса', amountText(stateFee), true]);
+    const have = [...String(service.details || '').matchAll(/^— Има го: (.+)$/gm)].map((m) => m[1].trim());
+    return { lines: out, note: [note, have.length && `Клиентът вече има: ${have.join(', ')}.`].filter(Boolean).join(' ') };
+  }
   return { lines, note };
 }
+
+// Обичайното при издирване на наследство; цените се попълват от служителя.
+const INHERITANCE_PACKAGE = [
+  { label: 'Удостоверение за наследници', note: 'от общината по последен адрес на починалия' },
+  { label: 'Препис-извлечение от акт за смърт', note: 'дубликат от общината' },
+  { label: 'Справка за имоти в Имотния регистър', note: 'по ЕГН на починалия, във всички служби по вписванията' },
+  { label: 'Скица или схема от кадастъра', note: 'за всеки намерен имот' },
+  { label: 'Удостоверение за данъчна оценка', note: 'от общината, където е имотът' },
+  { label: 'Справка за моторни превозни средства', note: 'МВР' },
+  { label: 'Справка за банкови сметки', note: 'Регистър на банковите сметки и сейфове към БНБ' },
+  { label: 'Справка за участие във фирми', note: 'Търговски регистър' },
+  { label: 'Справка за задължения към НАП и общината', note: '' },
+];
 
 async function offerDialog(id, extras, previous, service) {
   const rows = h('div', { class: 'stack-tight' });
@@ -546,6 +572,7 @@ const slugify = (text) => String(text || '').toLowerCase().replace(/[а-яѝ]/g,
 const AVAIL_PILL = { 'Временно спряна': ['Временно спряна', 'Изпратена'], 'Не се предлага': ['Не се предлага', 'Отменена'] };
 const STATUS_PILL = { Публикувана: 'Приета', Скрита: 'Отменена', Чернова: 'Изпратена' };
 const MAX_VARIANTS = 30;
+const MAX_PACKAGE = 20;
 let importRunning = false;
 const daysText = (d) => (d === 0 ? 'в деня на подаване' : `до ${d} ${d === 1 ? 'ден' : 'дни'}`);
 const centsText = (c) => (c === null || c === undefined || c === '' ? '' : amountText(c));
@@ -575,7 +602,7 @@ export async function viewServices(page, { isAdmin }) {
   const statusOf = (e) => (e.row ? e.row.serviceStatus : 'Основна');
   const blank = (category) => ({
     serviceName: '', serviceCategory: category || data.categories[0], serviceStatus: 'Чернова', personTypes: data.personTypes,
-    fields: [], checklist: [], variants: [], featured: false,
+    fields: [], checklist: [], variants: [], packageItems: [], featured: false,
   });
   // Основна услуга без запис: попълваме от catalog.js, за да не се загубят таксата и описанието.
   const fromBuiltIn = (b) => ({ ...blank(b.category), ...(b.info || {}), serviceName: b.name, serviceCategory: b.category, serviceStatus: 'Публикувана', fields: b.info?.fields || [], form: null });
@@ -718,6 +745,26 @@ export async function viewServices(page, { isAdmin }) {
       syncVariants();
     };
     const syncVariants = () => { addVariantBtn.hidden = variantRows.children.length >= MAX_VARIANTS; };
+    // Пакет: клиентът отбелязва „Нужно е“ или „Имам го“ за всяко; цената е сборът на нужните.
+    const packageRows = h('div', { class: 'stack-tight' });
+    const addPackageBtn = h('button', { class: 'link-btn small', type: 'button', onclick: () => { addPackage(); updatePreview(); } }, '+ Добавете към пакета');
+    const addPackage = (v = {}) => {
+      const row = h('div', { class: 'package-row', 'data-package': '' },
+        h('div', { class: 'field' }, h('input', { 'data-k': 'label', value: v.label || '', maxlength: 120, placeholder: 'Например Удостоверение за наследници', 'aria-label': 'Какво включва' })),
+        h('div', { class: 'field' }, h('input', { 'data-k': 'fee', value: centsText(v.feeCents), inputmode: 'decimal', placeholder: 'БУЛАДМИН, €', 'aria-label': 'Цена на БУЛАДМИН' })),
+        h('div', { class: 'field' }, h('input', { 'data-k': 'stateFee', value: centsText(v.stateFeeCents), inputmode: 'decimal', placeholder: 'Държ. такса, €', 'aria-label': 'Държавна такса' })),
+        h('div', { class: 'field' }, h('input', { 'data-k': 'days', value: v.days ?? '', type: 'number', min: 0, max: 365, placeholder: 'Дни', 'aria-label': 'Срок в дни' })),
+        isAdmin && h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Премахнете от пакета', onclick: () => { row.remove(); syncPackage(); updatePreview(); } }, icon('close', 16)),
+        h('div', { class: 'field package-row__note' }, h('input', { 'data-k': 'note', value: v.note || '', maxlength: 200, placeholder: 'Пояснение за клиента (по желание)', 'aria-label': 'Пояснение' })));
+      packageRows.append(row);
+      syncPackage();
+    };
+    const syncPackage = () => { addPackageBtn.hidden = packageRows.children.length >= MAX_PACKAGE; };
+    const fillInheritance = () => {
+      const have = new Set([...packageRows.querySelectorAll('[data-k=label]')].map((i) => i.value.trim().toLowerCase()));
+      for (const x of INHERITANCE_PACKAGE) if (!have.has(x.label.toLowerCase()) && packageRows.children.length < MAX_PACKAGE) addPackage(x);
+      updatePreview();
+    };
     panels.price = h('div', { class: 'stack', role: 'tabpanel' },
       h('div', { class: 'grid-2' },
         labeled('fee', 'Цена на БУЛАДМИН', text('fee', centsText(s.feeCents), { inputmode: 'decimal', placeholder: 'празно = по оферта' }), 'евро, „от“'),
@@ -733,8 +780,16 @@ export async function viewServices(page, { isAdmin }) {
         h('div', { class: 'variant-row variant-row--head small muted', 'aria-hidden': 'true' }, h('span', {}, 'Вариант'), h('span', {}, 'БУЛАДМИН'), h('span', {}, 'Държ. такса'), h('span', {}, 'Дни'), h('span', {})),
         variantRows,
         isAdmin && addVariantBtn),
+      h('fieldset', { class: 'stack-tight' }, h('legend', {}, 'Пакет от услуги'),
+        h('p', { class: 'small muted' }, `Например издирване на наследство. Клиентът отбелязва за всяко „Нужно е“ или „Имам го“ и плаща само нужните. Цената на БУЛАДМИН отгоре (ако има) е за целия пакет. До ${MAX_PACKAGE}.`),
+        h('div', { class: 'package-row package-row--head small muted', 'aria-hidden': 'true' }, h('span', {}, 'Включва'), h('span', {}, 'БУЛАДМИН'), h('span', {}, 'Държ. такса'), h('span', {}, 'Дни'), h('span', {})),
+        packageRows,
+        isAdmin && h('div', { class: 'row' }, addPackageBtn,
+          h('button', { class: 'link-btn small', type: 'button', onclick: fillInheritance }, 'Попълнете „Издирване на наследство“'))),
       h('div', { class: 'stack-tight' }, h('h3', { class: 'small-title' }, 'Както го вижда клиентът'), preview));
     (s.variants || []).forEach(addVariant);
+    (s.packageItems || []).forEach(addPackage);
+    syncPackage();
 
     // --- Формуляр ---
     // Основна услуга с готов формуляр: показваме го за редакция. Записва се само ако бъде променен,
@@ -885,6 +940,11 @@ export async function viewServices(page, { isAdmin }) {
       if (row.dataset.batch) { v.batch = row.dataset.batch; v.tier = row.dataset.tier || 'normal'; }
       return v;
     });
+    const readPackage = () => [...packageRows.querySelectorAll('[data-package]')].map((row, i) => {
+      const v = {};
+      row.querySelectorAll('[data-k]').forEach((input) => { input.name = `packageItems.${i}.${input.dataset.k}`; v[input.dataset.k] = input.value; });
+      return v;
+    });
     function updatePreview() {
       const el = form.elements;
       const fee = toCents(el.fee.value);
@@ -908,6 +968,12 @@ export async function viewServices(page, { isAdmin }) {
             const vf = toCents(v.fee); const vs = toCents(v.stateFee);
             return h('tr', {}, h('td', {}, v.label), h('td', {}, money(vf ?? fee, 'по оферта')), h('td', {}, vs === 0 ? 'не се дължи' : money(vs ?? stateFee, '—')), h('td', {}, (v.days || el.legalDays.value) !== '' ? daysText(Number(v.days || el.legalDays.value)) : '—'));
           }))),
+        readPackage().some((v) => v.label.trim()) && h('table', { class: 'variants-table' },
+          h('thead', {}, h('tr', {}, h('th', {}, 'В пакета'), h('th', {}, 'БУЛАДМИН'), h('th', {}, 'Държ. такса'), h('th', {}, 'Срок'))),
+          h('tbody', {}, readPackage().filter((v) => v.label.trim()).map((v) => {
+            const vf = toCents(v.fee); const vs = toCents(v.stateFee);
+            return h('tr', {}, h('td', {}, v.label, v.note && h('div', { class: 'small muted' }, v.note)), h('td', {}, money(vf, 'по оферта')), h('td', {}, vs === 0 ? 'не се дължи' : money(vs, '—')), h('td', {}, v.days !== '' ? daysText(Number(v.days)) : '—'));
+          }))),
         !s.id && !isBuiltIn ? null : s.serviceStatus === 'Публикувана' || (!s.id && isBuiltIn)
           ? h('a', { class: 'link-btn small', href: clientHref(), target: '_blank', rel: 'noopener' }, 'Вижте страницата в каталога ↗')
           : null);
@@ -926,6 +992,7 @@ export async function viewServices(page, { isAdmin }) {
         fee: el.fee.value, stateFee: el.stateFee.value, stateFeeNote: el.stateFeeNote.value, stateFeeSource: el.stateFeeSource.value,
         legalDays: el.legalDays.value, checklist: el.checklist.value,
         variants: readVariants(),
+        packageItems: readPackage().filter((v) => v.label.trim() || v.fee || v.stateFee),
         serviceStatus: el.serviceStatus.value,
         availability: el.availability.value, availabilityNote: el.availabilityNote.value,
         slug: el.slug.value.trim().toLowerCase(), seoTitle: el.seoTitle.value, seoDescription: el.seoDescription.value,

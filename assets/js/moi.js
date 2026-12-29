@@ -1,7 +1,7 @@
 // Клиент: „Моите документи“ (лични документи със срок) и „Моите фирми“ (следене на регистрите и покани).
 import {
   api, confirmDialog, copyButton, emptyState, formatDate, formatSize, formatTime, formDialog, h, icon, pageHead, showError, showFieldErrors, timeAgo, toast,
-} from './core.js?v=0dedcd02ab';
+} from './core.js?v=315cb5f69b';
 
 const enc = encodeURIComponent;
 const ACCEPT = '.pdf,.jpg,.jpeg,.png,.heic,.heif,.docx,application/pdf,image/jpeg,image/png,image/heic';

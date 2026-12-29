@@ -3,11 +3,11 @@ import {
   fillField, icon, identityFields, isShown, registerLookup, thread, TRACK, uploadFile,
   loginLabel, markClean, mount, mountShell, pageHead, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill, timeAgo,
   toast, tracker,
-} from './core.js?v=0dedcd02ab';
+} from './core.js?v=315cb5f69b';
 import {
   pickFromVault, viewCompanies, viewCompany, viewDocuments, viewInvite,
-} from './moi.js?v=0dedcd02ab';
-import { clientCards, eur } from './request-extras.js?v=0dedcd02ab';
+} from './moi.js?v=315cb5f69b';
+import { clientCards, eur } from './request-extras.js?v=315cb5f69b';
 
 let main;
 let shell;
@@ -368,26 +368,41 @@ function findItem(categoryName, name, applicant) {
 // --- Цени ---
 
 // Цената на избрания вариант замества основната, ако е посочена.
-function pricesOf(item, variant) {
+// need: избраните от пакета (при услуга-пакет); цената е сборът им плюс цената за целия пакет, ако има.
+const packageOf = (item) => item.info?.packageItems || [];
+const sumOrNull = (list) => (list.some((x) => x === null || x === undefined) ? null : list.reduce((a, b) => a + b, 0));
+function pricesOf(item, variant, need) {
   const info = item.info || {};
-  const fee = variant?.feeCents ?? info.feeCents ?? null;
-  const stateFee = variant?.stateFeeCents ?? info.stateFeeCents ?? null;
-  const days = variant?.days ?? info.legalDays ?? null;
+  let fee = variant?.feeCents ?? info.feeCents ?? null;
+  let stateFee = variant?.stateFeeCents ?? info.stateFeeCents ?? null;
+  let days = variant?.days ?? info.legalDays ?? null;
+  if (packageOf(item).length && need?.length) {
+    const items = sumOrNull(need.map((x) => x.feeCents));
+    fee = items === null ? null : items + (fee ?? 0);
+    const state = sumOrNull(need.map((x) => x.stateFeeCents));
+    stateFee = state === null ? null : state + (stateFee ?? 0);
+    const all = [days, ...need.map((x) => x.days)].filter((x) => x !== null && x !== undefined);
+    days = all.length ? Math.max(...all) : null;
+  }
   return { fee, stateFee, days, total: fee !== null && stateFee !== null ? fee + stateFee : null };
 }
 const lowestFee = (item) => {
+  const pack = packageOf(item).map((x) => x.feeCents).filter((x) => x !== null && x !== undefined);
+  if (pack.length) return (item.info?.feeCents ?? 0) + Math.min(...pack);
   const list = [item.info?.feeCents, ...(item.info?.variants || []).map((v) => v.feeCents)].filter((x) => x !== null && x !== undefined);
   return list.length ? Math.min(...list) : null;
 };
-const stateFeeText = (item, variant) => {
-  const { stateFee } = pricesOf(item, variant);
+const stateFeeText = (item, variant, need) => {
+  if (packageOf(item).length && !need?.length) return 'според избраното';
+  const { stateFee } = pricesOf(item, variant, need);
   if (stateFee === 0) return 'не се дължи';
   if (stateFee !== null) return eur(stateFee);
   return item.info?.stateFeeNote ? 'по тарифа' : 'посочва се в офертата';
 };
-const feeText = (item, variant) => {
-  if (variant) return pricesOf(item, variant).fee !== null ? eur(pricesOf(item, variant).fee) : 'по оферта';
+const feeText = (item, variant, need) => {
+  if (variant || need?.length) return pricesOf(item, variant, need).fee !== null ? eur(pricesOf(item, variant, need).fee) : 'по оферта';
   const low = lowestFee(item);
+  if (low !== null && packageOf(item).length) return `от ${eur(low)}`;
   if (low === null) return 'по оферта';
   return item.info?.variants?.length > 1 ? `от ${eur(low)}` : eur(low);
 };
@@ -422,6 +437,23 @@ function variantsTable(item) {
         h('td', { 'data-label': 'Държавна такса' }, stateFeeText(item, v)),
         h('td', { 'data-label': 'Общо' }, p.total !== null ? h('strong', {}, eur(p.total)) : '–'));
     }))));
+}
+
+// Пакет: какво включва и колко струва всяко; клиентът плаща само нужните.
+function packageTable(item) {
+  const list = packageOf(item);
+  if (!list.length) return null;
+  const base = item.info?.feeCents;
+  return h('div', { class: 'stack-tight' },
+    h('h3', { class: 'small-title' }, 'Какво включва пакетът'),
+    h('p', { class: 'small muted' }, `Във формуляра отбелязвате кое от тях вече имате. Плащате само за нужните${base ? `, плюс ${eur(base)} за целия пакет` : ''}.`),
+    h('div', { class: 'table-wrap' }, h('table', { class: 'variants-table' },
+      h('thead', {}, h('tr', {}, ['Включва', 'Срок', 'БУЛАДМИН', 'Държавна такса'].map((t) => h('th', { scope: 'col' }, t)))),
+      h('tbody', {}, list.map((x) => h('tr', {},
+        h('td', { 'data-label': 'Включва' }, h('strong', {}, x.label), x.note && h('div', { class: 'small muted' }, x.note)),
+        h('td', { 'data-label': 'Срок' }, x.days !== null && x.days !== undefined ? daysText(x.days) : '–'),
+        h('td', { 'data-label': 'БУЛАДМИН' }, x.feeCents !== null && x.feeCents !== undefined ? eur(x.feeCents) : 'по оферта'),
+        h('td', { 'data-label': 'Държавна такса' }, x.stateFeeCents === 0 ? 'не се дължи' : x.stateFeeCents !== null && x.stateFeeCents !== undefined ? eur(x.stateFeeCents) : 'по тарифа')))))));
 }
 
 // --- Описание на услугата ---
@@ -746,7 +778,8 @@ async function viewServiceDetails(categoryName, name) {
           h('div', { class: 'panel__head' }, h('h2', {}, 'Цена и срок'),
             h('p', { class: 'muted' }, 'Цената на БУЛАДМИН е за нашата работа. Държавната такса се плаща на институцията.')),
           priceTable(item),
-          variantsTable(item)),
+          variantsTable(item),
+          packageTable(item)),
         info.checklist?.length > 0 && h('section', { class: 'panel panel--small' }, h('h2', {}, 'Какво да подготвите'),
           h('ul', { class: 'checklist' }, info.checklist.map((x) => h('li', {}, icon('tick', 18), h('span', {}, x))))),
         h('section', { class: 'panel panel--small' }, h('h2', {}, 'Как протича'),
@@ -806,8 +839,10 @@ async function viewService(categoryName, service) {
   }
   const { category, info, definition } = item;
   if (draft?.service !== service) {
-    draft = { category, service, details: '', identityNumber: '', form: null, peopleInformed: false, fields: {}, companyId: applyFor, variant: '', discount: null };
+    draft = { category, service, details: '', identityNumber: '', form: null, peopleInformed: false, fields: {}, companyId: applyFor, variant: '', discount: null, have: [] };
   }
+  const pack = packageOf(item);
+  const chosenNeed = () => pack.filter((x) => !(draft.have || []).includes(x.label));
   const variants = info?.variants || [];
   if (variants.length && !variants.some((v) => v.label === draft.variant)) draft.variant = variants[0].label;
   const chosenVariant = () => variants.find((v) => v.label === draft.variant) || null;
@@ -816,14 +851,15 @@ async function viewService(categoryName, service) {
   const applicantName = clientName(c);
   const asideRows = () => {
     const company = companies.find((x) => x.id === draft.companyId);
-    const p = pricesOf(item, chosenVariant());
+    const p = pricesOf(item, chosenVariant(), chosenNeed());
     return [
       ['Заявител', applicantName],
       ['Като', company ? 'представител на фирма' : (isCompany(c) ? 'Юридическо лице' : c.personType || 'Физическо лице')],
       ['Фирма', company ? `${company.companyName}, ЕИК ${company.eik}` : (isCompany(c) ? `ЕИК ${c.eik}` : '')],
       ['Вариант', draft.variant],
-      ['БУЛАДМИН', feeText(item, chosenVariant())],
-      ['Държавна такса', stateFeeText(item, chosenVariant())],
+      ['Пакет', pack.length ? `нужни ${chosenNeed().length} от ${pack.length}` : ''],
+      ['БУЛАДМИН', pack.length && !chosenNeed().length ? '—' : feeText(item, chosenVariant(), chosenNeed())],
+      ['Държавна такса', pack.length && !chosenNeed().length ? '—' : stateFeeText(item, chosenVariant(), chosenNeed())],
       ['Отстъпка', draft.discount ? `${draft.discount.code}: ${draft.discount.label}` : ''],
       ['Общо', p.total !== null ? `${eur(p.total)} ориентировъчно${draft.discount ? ', преди отстъпката' : ''}` : ''],
       ['Срок', p.days !== null ? `${daysText(p.days)} в институцията` : ''],
@@ -859,6 +895,31 @@ async function viewService(categoryName, service) {
         h('span', { class: 'choice__body' }, h('strong', {}, v.label),
           h('span', { class: 'small muted' }, [p.days !== null && daysText(p.days), p.fee !== null && `БУЛАДМИН ${eur(p.fee)}`, `държавна такса ${stateFeeText(item, v)}`].filter(Boolean).join(' · '))));
     }))));
+
+  // Пакет: за всяко „Нужно е“ или „Имам го“; по подразбиране всичко е нужно.
+  const packagePicker = pack.length > 0 && h('fieldset', { class: 'field full package-picker' },
+    h('legend', {}, 'Какво Ви трябва от пакета?', h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')),
+    h('p', { class: 'small muted' }, 'Отбележете „Имам го“ за документите, които вече имате. Плащате само за нужните.'),
+    h('div', { class: 'package-picker__list', 'data-field': 'packageNeed' }, pack.map((x, i) => {
+      const have = (draft.have || []).includes(x.label);
+      const facts = [x.days !== null && x.days !== undefined && daysText(x.days), x.feeCents !== null && x.feeCents !== undefined && `БУЛАДМИН ${eur(x.feeCents)}`, x.stateFeeCents === 0 ? 'без държавна такса' : x.stateFeeCents !== null && x.stateFeeCents !== undefined && `държавна такса ${eur(x.stateFeeCents)}`].filter(Boolean).join(' · ');
+      const row = h('div', { class: `package-item${have ? ' package-item--have' : ''}` },
+        h('div', {}, h('div', { class: 'package-item__name', id: `pk-${i}` }, x.label),
+          x.note && h('div', { class: 'small muted' }, x.note),
+          facts && h('div', { class: 'small muted' }, facts)),
+        h('div', { class: 'package-item__choice', role: 'radiogroup', 'aria-labelledby': `pk-${i}` },
+          [['need', 'Нужно е'], ['have', 'Имам го']].map(([value, text]) => h('label', {},
+            h('input', {
+              type: 'radio', name: `pk-${i}`, value, checked: (value === 'have') === have,
+              onchange: () => {
+                draft.have = (draft.have || []).filter((l) => l !== x.label);
+                if (value === 'have') draft.have.push(x.label);
+                row.classList.toggle('package-item--have', value === 'have');
+                paintAside();
+              },
+            }), text))));
+      return row;
+    })));
 
   // Код за отстъпка: проверява се веднага; отстъпката влиза в офертата върху цената на БУЛАДМИН.
   const discountMsg = h('p', { class: 'small', 'aria-live': 'polite' });
@@ -897,6 +958,7 @@ async function viewService(categoryName, service) {
       h('section', { class: 'panel stack' },
         h('div', { class: 'form__grid' },
           variantPicker,
+          packagePicker,
           needsIdentityAny && field({
             name: 'identityNumber', wrapClass: 'full',
             label: isCompany(c) ? 'ЕГН или ЛНЧ на представляващия' : 'ЕГН или ЛНЧ',
@@ -916,6 +978,7 @@ async function viewService(categoryName, service) {
     onSubmit = (values) => ({
       serviceCategory: category.name, service, details: draft.details, form: draft.form, peopleInformed: draft.peopleInformed,
       ...(variants.length ? { variant: draft.variant } : {}),
+      ...(pack.length ? { packageNeed: chosenNeed().map((x) => x.label) } : {}),
       ...(values.identityNumber ? { identityNumber: values.identityNumber } : {}),
       ...(values.discountCode ? { discountCode: values.discountCode } : {}),
     });
@@ -946,11 +1009,12 @@ async function viewService(categoryName, service) {
     body = [
       h('section', { class: 'panel stack' },
         h('div', { class: 'panel__head' }, h('h2', {}, 'Данни за заявката'),
-          h('p', { class: 'muted' }, customFields.length ? 'Попълнете полетата. Задължителните са със звездичка.' : 'Опишете накратко какво трябва да се свърши.')),
+          h('p', { class: 'muted' }, customFields.length ? 'Попълнете полетата. Задължителните са със звездичка.' : pack.length ? 'Отбележете какво Ви трябва от пакета.' : 'Опишете накратко какво трябва да се свърши.')),
         info?.description && h('p', {}, info.description),
         info?.checklist?.length > 0 && h('div', { class: 'alert alert--info' }, h('strong', {}, 'Подгответе: '), info.checklist.join(', ')),
         h('div', { class: 'form__grid' },
           variantPicker,
+          packagePicker,
           companySelect,
           customFields,
           needsIdentity && field({
@@ -960,9 +1024,9 @@ async function viewService(categoryName, service) {
             value: draft.identityNumber, inputmode: 'numeric', autocomplete: 'off', maxlength: 10, placeholder: '10 цифри',
           }),
           h('div', { class: 'field full' },
-            h('label', { for: 'f-details' }, customFields.length ? 'Бележка към БУЛАДМИН' : 'Какво трябва да се свърши?',
-              customFields.length ? h('span', { class: 'field__hint' }, ' (по желание)') : h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')),
-            h('textarea', { id: 'f-details', name: 'details', maxlength: 4000, value: draft.details, placeholder: 'Например: нужна ми е актуална скица на апартамент в София.' }),
+            h('label', { for: 'f-details' }, customFields.length || pack.length ? 'Бележка към БУЛАДМИН' : 'Какво трябва да се свърши?',
+              customFields.length || pack.length ? h('span', { class: 'field__hint' }, ' (по желание)') : h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')),
+            h('textarea', { id: 'f-details', name: 'details', maxlength: 4000, value: draft.details, placeholder: pack.length ? 'Например: име и последен адрес на починалия, какво знаете за имотите.' : 'Например: нужна ми е актуална скица на апартамент в София.' }),
             h('p', { class: 'small muted' }, 'Не пишете ЕГН или данни за здраве в описанието.')),
           discountField)),
     ];
@@ -977,6 +1041,8 @@ async function viewService(categoryName, service) {
       out.serviceCategory = category.name;
       out.service = service;
       if (variants.length) out.variant = draft.variant;
+      if (pack.length) out.packageNeed = chosenNeed().map((x) => x.label);
+      for (const key of Object.keys(out)) if (/^pk-\d+$/.test(key)) delete out[key];
       if (info?.fields?.length) out.fields = fields;
       if (!out.discountCode) delete out.discountCode;
       return out;
