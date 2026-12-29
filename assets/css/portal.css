@@ -1116,3 +1116,59 @@ details.panel[open] .panel__summary { margin-bottom: 16px; }
 .stages--compact .stages__label { font-size: .78rem; overflow-wrap: anywhere; }
 .stars-word { font-weight: 650; color: var(--gold-ink); align-self: flex-end; padding-bottom: 6px; }
 @media (max-width: 700px) { .next-steps { grid-template-columns: minmax(0, 1fr); } }
+
+/* Каталог: категории с икона, наличност, отстъпка, текст за търсачките преди зареждане */
+a.cat-list__item { text-decoration: none; }
+.cat-list__item[aria-current="true"] { background: var(--tint); font-weight: 600; text-decoration: none; }
+.cat-list__icon { display: inline-grid; place-items: center; color: var(--gold-ink); flex: none; }
+.cat-list__name { flex: 1; }
+.catalog__intro { margin: -4px 0 12px; max-width: 70ch; }
+.flag--paused { background: var(--warn-bg); color: var(--warn-ink); border-color: var(--gold-soft); }
+.discount-field__row { flex-wrap: nowrap; gap: 8px; }
+.discount-field__row input { flex: 1; min-width: 0; }
+.discount-ok { color: var(--ok); font-weight: 600; }
+.seo-pre { padding: 40px 0; }
+.seo-pre h1 { margin: 8px 0 12px; }
+
+/* Редактор на формуляри в конструктора */
+.form-editor .fe-mode { max-width: 420px; }
+.fe-section { padding: 14px; border-left: 3px solid var(--gold); }
+.fe-section__head, .fe-field__line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.fe-field__line { grid-template-columns: minmax(0, 1fr) minmax(150px, 220px) auto; }
+.fe-section__head .field, .fe-field__line .field, .fe-field .field { margin: 0; }
+.fe-section__title { font-weight: 700; }
+.fe-section__opts, .fe-field__opts { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+.fe-section__opts input:not([type=checkbox]), .fe-field__opts select { min-height: 36px; font-size: .9rem; }
+.fe-hint { flex: 1; min-width: 180px; min-height: 36px; font-size: .9rem; }
+.fe-field { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); display: grid; gap: 8px; }
+.fe-tools { display: flex; gap: 2px; flex-wrap: nowrap; }
+.fe-cond { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+@media (max-width: 640px) { .fe-field__line { grid-template-columns: 1fr; } .fe-tools { justify-content: flex-end; } }
+/* SEO в конструктора */
+.seo-count { display: block; text-align: right; margin-top: 2px; }
+.seo-count--over { color: var(--danger, #A4262C); font-weight: 600; }
+.seo-snippet { display: grid; gap: 2px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); font-family: Arial, sans-serif; max-width: 600px; }
+.seo-snippet__url { color: #202124; font-size: .82rem; overflow-wrap: anywhere; }
+.seo-snippet__title { color: #1a0dab; font-size: 1.15rem; line-height: 1.3; }
+.seo-snippet__desc { color: #4d5156; font-size: .88rem; line-height: 1.45; }
+/* Категории */
+.cat-admin-list { list-style: none; margin: 0; padding: 0; }
+.cat-admin { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto auto; gap: 12px; align-items: center; padding: 12px 16px; border-top: 1px solid var(--line); }
+.cat-admin:first-child { border-top: 0; }
+.cat-admin__icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: var(--tint); color: var(--navy); }
+.cat-admin__main { display: grid; gap: 2px; min-width: 0; }
+@media (max-width: 640px) { .cat-admin { grid-template-columns: 40px minmax(0, 1fr); } }
+.icon-picker { display: flex; flex-wrap: wrap; gap: 6px; }
+.icon-picker__item { position: relative; cursor: pointer; }
+.icon-picker__item input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.icon-picker__item span { display: grid; place-items: center; min-width: 40px; height: 40px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; color: var(--navy); font-size: .85rem; }
+.icon-picker__item input:checked + span { border-color: var(--navy); background: var(--tint); box-shadow: inset 0 0 0 1px var(--navy); }
+.icon-picker__item input:focus-visible + span { outline: 3px solid var(--gold); outline-offset: 2px; }
+.check-grid--scroll { max-height: 220px; overflow: auto; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius); }
+/* Оферта: такса към институция */
+.line-editor--fee { grid-template-areas: "label amount close" "fee fee fee"; }
+.line-editor--fee > :nth-child(1) { grid-area: label; }
+.line-editor--fee > :nth-child(2) { grid-area: amount; }
+.line-editor--fee > :nth-child(3) { grid-area: close; }
+.line-editor__fee { grid-area: fee; margin-top: -2px; }
+.fe-section > .fe-hint { width: 100%; }

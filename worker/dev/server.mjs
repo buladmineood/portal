@@ -69,7 +69,7 @@ const store = new MemoryStore({
     { id: 'E6', requestId: 'BA-2611-9PZ4NR', occurredAt: at(3), actorType: 'Клиент', actorName: 'Пример ЕООД', action: 'Заявката е създадена', fromStatus: '', toStatus: 'Нова', message: '', visibility: 'Клиент' },
   ],
 });
-const app = createApp({ env, store });
+const app = createApp({ env, store, fetchShell: () => readFile(join(ROOT, 'index.html'), 'utf8') });
 
 const devUsers = {
   client: { sub: 'buladmin:client', provider: 'buladmin', email: 'maria@example.com', name: 'Мария Петрова' },
@@ -104,7 +104,7 @@ createServer(async (req_, res) => {
     res.writeHead(302, { location, 'set-cookie': `${SESSION_COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax` });
     return res.end();
   }
-  if (url.pathname.startsWith('/api/')) {
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/uslugi/') || url.pathname === '/sitemap.xml') {
     const chunks = [];
     for await (const chunk of req_) chunks.push(chunk);
     const body = chunks.length ? Buffer.concat(chunks) : undefined;

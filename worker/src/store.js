@@ -175,6 +175,11 @@ export class GraphStore {
       body: JSON.stringify(this.toFields(patch)),
     });
   }
+  async remove(table, id) {
+    const [item] = await this.fetchItems(table, `fields/Title eq ${odataString(id)}`);
+    if (!item) throw new Error('Record not found');
+    await this.request(`${this.itemsUrl(table)}/${item.id}`, { method: 'DELETE' });
+  }
 }
 
 // За тестове и локална разработка; не се използва в production.
@@ -203,5 +208,10 @@ export class MemoryStore {
     const row = this.tables[table].find((r) => r.id === id);
     if (!row) throw new Error('Record not found');
     Object.assign(row, patch);
+  }
+  async remove(table, id) {
+    const i = this.tables[table].findIndex((r) => r.id === id);
+    if (i < 0) throw new Error('Record not found');
+    this.tables[table].splice(i, 1);
   }
 }

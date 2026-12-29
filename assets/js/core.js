@@ -710,6 +710,7 @@ const ICONS = {
   download: 'M12 4v12M7 11l5 5 5-5M4 20h16',
   chat: 'M4 5h16v11H8l-4 4z',
   grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+  tag: 'M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9zM7.5 7.5h.01',
   chevron: 'M6 9l6 6 6-6',
 };
 
@@ -962,7 +963,7 @@ function mountTopShell({ user, detail, nav, menu = () => [], guest = false }) {
   const menuList = h('ul', { class: 'usermenu__list' });
   const liveText = h('span', {}, 'Обновява се автоматично');
   const live = h('p', { class: 'usermenu__live', role: 'status' }, h('span', { class: 'live-dot', 'aria-hidden': 'true' }), liveText);
-  const userMenu = guest ? h('div', { class: 'usermenu usermenu--guest' }, window.baTheme?.button('icon-btn'), h('a', { class: 'btn btn--small', href: '/' }, 'Вход')) : h('details', { class: 'usermenu' },
+  const userMenu = guest ? h('div', { class: 'usermenu usermenu--guest' }, window.baTheme?.button('icon-btn'), h('a', { class: 'btn btn--small', href: '/vhod.html' }, 'Вход')) : h('details', { class: 'usermenu' },
     h('summary', { 'aria-label': `Меню на профила: ${user}` },
       h('span', { class: 'usermenu__text' }, h('strong', {}, user), detail && h('span', {}, detail)),
       h('span', { class: 'avatar', 'aria-hidden': 'true' }, initials(user)),
@@ -1101,7 +1102,7 @@ export const isShown = (field, row) => {
   return field.showIf.is !== undefined ? value === field.showIf.is : !!value && value !== field.showIf.not;
 };
 
-const shownValue = (field, value) => (field.kind === 'date' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value.split('-').reverse().join('.') : value);
+const shownValue = (field, value) => (['date', 'day'].includes(field.kind) && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value.split('-').reverse().join('.') : value);
 
 function formRows(fields, row) {
   return fields.filter((f) => isShown(f, row) && row[f.name]).flatMap((f) => [

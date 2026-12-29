@@ -444,6 +444,44 @@ Object.assign(FORMS, {
   },
 });
 
+// Готови секции за конструктора на формуляри: същите полета като в официалните форми по-горе.
+export const FORM_PRESETS = {
+  parties: { label: 'Съдружници (физически или юридически лица)', section: { name: 'partners', label: 'Съдружници', list: true, min: 1, item: 'съдружник', fields: PARTY_FIELDS } },
+  people: { label: 'Лица с лична карта (три имена, ЕГН, адрес)', section: { name: 'people', label: 'Лица', list: true, min: 1, item: 'лице', fields: PERSON_FIELDS.filter((f) => !f.name.startsWith('publicOffice')) } },
+  managers: {
+    label: 'Управители',
+    section: {
+      name: 'managers', label: 'Управители', list: true, min: 1, item: 'управител',
+      fields: [
+        { name: 'fullName', label: 'Три имена', required: true, max: 150, wide: true },
+        { name: 'egn', label: 'ЕГН или ЛНЧ', kind: 'egn', required: true },
+        { name: 'address', label: 'Постоянен адрес', required: true, max: 200, wide: true },
+      ],
+    },
+  },
+  firm: {
+    label: 'Фирма (ЕИК с проверка в регистъра)',
+    section: {
+      name: 'firm', label: 'Фирмата',
+      fields: [
+        { name: 'companyName', label: 'Наименование', required: true, max: 200, wide: true, prefill: 'companyName' },
+        { name: 'eik', label: 'ЕИК', kind: 'eik', required: true, prefill: 'eik' },
+      ],
+    },
+  },
+  person: {
+    label: 'Едно лице (три имена, ЕГН, адрес)',
+    section: {
+      name: 'person', label: 'Лицето',
+      fields: [
+        { name: 'fullName', label: 'Три имена', required: true, max: 150, wide: true },
+        { name: 'egn', label: 'ЕГН или ЛНЧ', kind: 'egn', required: true },
+        { name: 'address', label: 'Постоянен адрес', required: true, max: 200, wide: true },
+      ],
+    },
+  },
+};
+
 export const isShown = (field, row) => {
   if (!field.showIf) return true;
   const value = row[field.showIf.field];
