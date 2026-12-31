@@ -2,9 +2,9 @@
 // Отделно: страниците „Бланки“ и „Готови отговори“ и допълненията към таблото.
 import {
   api, confirmDialog, emptyState, formatDate, formatTime, formDialog, h, icon, pageHead, showError, showFieldErrors, timeAgo, toast,
-} from './core.js?v=818fa4d151';
-import { formEditor, legacyToForm } from './admin-catalog.js?v=818fa4d151';
-import { iisdaPanel, requesterAlert } from './admin-iisda.js?v=818fa4d151';
+} from './core.js?v=bb6536b89c';
+import { formEditor, legacyToForm } from './admin-catalog.js?v=bb6536b89c';
+import { iisdaPanel, requesterAlert } from './admin-iisda.js?v=bb6536b89c';
 
 const enc = encodeURIComponent;
 export const eur = (cents) => `${(Number(cents || 0) / 100).toLocaleString('bg-BG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
@@ -961,7 +961,7 @@ export async function viewServices(page, { isAdmin }) {
         total !== null && ['Общо ориентировъчно', eur(total), 'price-table__total'],
         ['Срок в институцията', el.legalDays.value !== '' ? daysText(Number(el.legalDays.value)) : '—'],
       ].filter(Boolean);
-      preview.replaceChildren(
+      preview.replaceChildren(...[
         h('table', { class: 'price-table' },
           h('tbody', {}, rows.map(([k, v, cls]) => h('tr', { class: cls }, h('th', { scope: 'row' }, k), h('td', {}, v)))),
           el.stateFeeNote.value.trim() && h('caption', { class: 'price-table__note' }, `Държавна такса: ${el.stateFeeNote.value.trim()}`)),
@@ -969,17 +969,17 @@ export async function viewServices(page, { isAdmin }) {
           h('thead', {}, h('tr', {}, h('th', {}, 'Вариант'), h('th', {}, 'БУЛАДМИН'), h('th', {}, 'Държ. такса'), h('th', {}, 'Срок'))),
           h('tbody', {}, variants.map((v) => {
             const vf = toCents(v.fee); const vs = toCents(v.stateFee);
-            return h('tr', {}, h('td', {}, v.label), h('td', {}, money(vf ?? fee, 'по оферта')), h('td', {}, vs === 0 ? 'не се дължи' : money(vs ?? stateFee, '—')), h('td', {}, (v.days || el.legalDays.value) !== '' ? daysText(Number(v.days || el.legalDays.value)) : '—'));
+            return h('tr', {}, h('td', { 'data-label': 'Вариант' }, v.label), h('td', { 'data-label': 'БУЛАДМИН' }, money(vf ?? fee, 'по оферта')), h('td', { 'data-label': 'Държ. такса' }, vs === 0 ? 'не се дължи' : money(vs ?? stateFee, '—')), h('td', { 'data-label': 'Срок' }, (v.days || el.legalDays.value) !== '' ? daysText(Number(v.days || el.legalDays.value)) : '—'));
           }))),
         readPackage().some((v) => v.label.trim()) && h('table', { class: 'variants-table' },
           h('thead', {}, h('tr', {}, h('th', {}, 'В пакета'), h('th', {}, 'БУЛАДМИН'), h('th', {}, 'Държ. такса'), h('th', {}, 'Срок'))),
           h('tbody', {}, readPackage().filter((v) => v.label.trim()).map((v) => {
             const vf = toCents(v.fee); const vs = toCents(v.stateFee);
-            return h('tr', {}, h('td', {}, v.label, v.note && h('div', { class: 'small muted' }, v.note)), h('td', {}, money(vf, 'по оферта')), h('td', {}, vs === 0 ? 'не се дължи' : money(vs, '—')), h('td', {}, v.days !== '' ? daysText(Number(v.days)) : '—'));
+            return h('tr', {}, h('td', { 'data-label': 'В пакета' }, v.label, v.note && h('div', { class: 'small muted' }, v.note)), h('td', { 'data-label': 'БУЛАДМИН' }, money(vf, 'по оферта')), h('td', { 'data-label': 'Държ. такса' }, vs === 0 ? 'не се дължи' : money(vs, '—')), h('td', { 'data-label': 'Срок' }, v.days !== '' ? daysText(Number(v.days)) : '—'));
           }))),
         !s.id && !isBuiltIn ? null : s.serviceStatus === 'Публикувана' || (!s.id && isBuiltIn)
           ? h('a', { class: 'link-btn small', href: clientHref(), target: '_blank', rel: 'noopener' }, 'Вижте страницата в каталога ↗')
-          : null);
+          : null].filter(Boolean));
     }
     panels.price.addEventListener('input', updatePreview);
     form.addEventListener('input', (ev) => { if (ev.target.closest('[role=tabpanel]') !== panels.form) updateSnippet(); });

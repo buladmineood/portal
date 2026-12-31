@@ -91,8 +91,18 @@ body {
   -webkit-font-smoothing: antialiased;
   overflow-wrap: anywhere;
 }
-main { flex: 1; }
+main { flex: 1; min-width: 0; }
 img, svg { display: block; max-width: 100%; }
+/* Колоните на мрежите за подредба не стават по-широки от екрана (иначе на телефона страницата се смалява
+   и текстът става нечетим). Стои най-горе, за да могат по-конкретните правила по-долу да задават свои колони. */
+.page, .form, .main-stack, .aside-stack, .catalog__main, .catalog-extras, .hero__inner, .title-block, .title-block__text,
+.panel__head, .req-cards, .req-list, .option-list, .doc-list, .file-list, .form-section, .timeline, .tracker, .stage-panel,
+.thread__body, .choice__body, .req-card__body, .compact-row__main, .composer, .linked-list, .link-box, .login__card,
+.variant-picker__list, .package-picker__list, .checklist, .numbered, .download-list, .navy-card, .verify-card, .bar-list,
+.iisda-offices, .doc-links, .fe-field, .seo-snippet, .builder-list__name, .cat-admin__main, .steps, .empty, .doc, .sheet ul,
+.form-row, .stages li, .person-card > div, .thread__note, .service-card__prices, .deadline, .usermenu__text, .app__user-text {
+  grid-template-columns: minmax(0, 1fr);
+}
 h1, h2, h3, p, ul, ol, dl, dd { margin: 0; }
 ul, ol { padding: 0; list-style: none; }
 h1, h2, h3 { font-weight: 650; line-height: 1.15; letter-spacing: -.02em; text-wrap: balance; }
@@ -122,7 +132,7 @@ a { color: var(--navy); }
 .brand__tag { margin-left: 4px; padding: 2px 8px; border-radius: 99px; background: var(--navy); color: var(--on-primary); font-size: .72rem; font-weight: 600; }
 .brand__word, .brand__tag, .btn--small { white-space: nowrap; }
 .brand img, .user .btn { flex: none; }
-@media (max-width: 370px) { .brand__tag { display: none; } }
+
 .user { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .user__name { font-size: .9rem; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 26ch; }
 @media (max-width: 560px) { .user__name { display: none; } }
@@ -282,6 +292,7 @@ a { color: var(--navy); }
 .search input { width: 100%; min-height: 42px; padding: 8px 12px 8px 38px; border: 1px solid var(--field-line); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; }
 .search input:focus { outline: 0; border-color: var(--navy); box-shadow: 0 0 0 3px rgb(181 134 42 / .35); }
 .filters .search { max-width: none; }
+.filters .search input { padding-left: 38px; }
 
 .req-cards { display: grid; gap: 10px; }
 .req-card {
@@ -405,6 +416,7 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .alert--warn { color: var(--warn-ink); background: var(--warn-bg); border-color: var(--gold-soft); }
 .alert--warn > * + * { margin-top: 10px; }
 .alert--warn .btn { color: var(--warn-ink); border-color: var(--warn-ink); }
+.alert--warn .btn:not(.btn--ghost) { color: var(--warn-bg); background: var(--warn-ink); }
 
 /* Статуси */
 .pill { display: inline-block; padding: 2px 10px; border-radius: 99px; border: 1px solid transparent; font-size: .82rem; font-weight: 600; white-space: nowrap; }
@@ -480,6 +492,20 @@ td a { font-weight: 600; }
   thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   table, tbody, tr, td { display: block; }
   tbody tr { padding: 10px 14px; border-top: 1px solid var(--line); }
+  /* Таблицата с цената (име — сума) си остава таблица и на телефона. */
+  table.price-table { display: table; }
+  .price-table tbody { display: table-row-group; }
+  .price-table tr { display: table-row; padding: 0; }
+  .price-table th, .price-table td { display: table-cell; padding-block: 10px; }
+  .price-table tr:first-child th, .price-table tr:first-child td { border-top: 0; }
+  .price-table th, .price-table td { border-top: 1px solid var(--line); }
+  .price-table caption { display: table-caption; }
+  table.lines { display: table; }
+  .lines tbody { display: table-row-group; }
+  .lines tfoot { display: table-footer-group; }
+  .lines tr { display: table-row; padding: 0; border: 0; }
+  .lines td { display: table-cell; padding: 8px 4px; border-bottom: 1px solid var(--line); }
+  .lines tfoot td { border-bottom: 0; padding-top: 10px; }
   tbody tr:first-child { border-top: 0; }
   td { padding: 2px 0; border: 0; }
   td[data-label]::before { content: attr(data-label) ": "; color: var(--ink-2); font-size: .85rem; }
@@ -1226,3 +1252,29 @@ a.cat-list__item { text-decoration: none; }
 .office-picker .variant-picker__list { margin-top: 8px; }
 .iisda-offices { display: grid; gap: 4px; max-height: 280px; overflow: auto; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
 .iisda-office[hidden] { display: none; }
+
+/* Телефон: бутоните и клетките се пренасят на нов ред, вместо да излизат извън екрана. */
+@media (max-width: 560px) {
+  .btn, .btn--small { white-space: normal; text-align: center; }
+  .price-table td { white-space: normal; min-width: 8ch; }
+  /* Думите в таблицата с цената не се цепят по букви. */
+  .price-table th, .price-table td { overflow-wrap: break-word; }
+  .page-head > .row, .page-head .row { min-width: 0; }
+  .site-header__inner { gap: 8px; }
+  .brand { min-width: 0; gap: 8px; }
+  .brand__word { font-size: 1rem; letter-spacing: .04em; }
+  .user .btn { padding-inline: 12px; }
+}
+@media (max-width: 400px) {
+  .brand__tag { display: none; }
+  .brand__word { font-size: .92rem; letter-spacing: .02em; }
+  .brand img { width: 30px; }
+  .site-header .brand .portal-logo, .brand img.portal-logo { height: auto; width: 100%; max-width: 190px; }
+  .topbar .portal-logo { height: auto; width: 100%; max-width: 170px; }
+  .brand { flex: 0 1 auto; }
+  .topbar__inner { gap: 8px; }
+  .topbar__brand { flex: 0 1 auto; min-width: 0; }
+  .topbar__brand svg, .topbar__brand img { width: 100%; max-width: 170px; height: auto; }
+  .usermenu--guest { gap: 4px; }
+  .usermenu--guest .btn { padding-inline: 10px; }
+}
