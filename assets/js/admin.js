@@ -3,12 +3,12 @@ import {
   field, identityFields,
   loginLabel, markClean, markDirty, mount, mountShell, pageHead, thread, profileCard, progress, showError, showFieldErrors, showUpdateBar, startLive, statusPill,
   timeAgo, toast, uploadFile,
-} from './core.js?v=818fa4d151';
+} from './core.js?v=bb6536b89c';
 import {
   dashboardExtras, replyPicker, requestPanels, viewReplies, viewServices, viewTemplates,
-} from './admin-extras.js?v=818fa4d151';
-import { orgSettingsCard, viewCategories, viewDiscounts } from './admin-catalog.js?v=818fa4d151';
-import { viewIisda } from './admin-iisda.js?v=818fa4d151';
+} from './admin-extras.js?v=bb6536b89c';
+import { orgSettingsCard, viewCategories, viewDiscounts } from './admin-catalog.js?v=bb6536b89c';
+import { viewIisda } from './admin-iisda.js?v=bb6536b89c';
 
 let shell;
 let main;
@@ -210,7 +210,7 @@ function viewRequests(query) {
           h('td', { 'data-label': 'Отговорен' }, r.assignedTo ? operatorName(r.assignedTo) : h('span', { class: 'muted' }, 'няма'),
             r.department && h('div', { class: 'small muted' }, departmentName(r.department))),
           h('td', { 'data-label': 'Подадена', title: formatTime(r.createdAt) }, timeAgo(r.createdAt))))))),
-      pages > 1 && h('nav', { class: 'pager', 'aria-label': 'Страници' },
+      pages <= 1 ? '' : h('nav', { class: 'pager', 'aria-label': 'Страници' },
         h('button', { class: 'btn btn--ghost btn--small', type: 'button', disabled: filters.page === 1, onclick: () => { filters.page -= 1; render(); window.scrollTo(0, 0); } }, 'Предишна'),
         h('span', { class: 'small muted' }, `Страница ${filters.page} от ${pages} · ${rows.length} заявки`),
         h('button', { class: 'btn btn--ghost btn--small', type: 'button', disabled: filters.page === pages, onclick: () => { filters.page += 1; render(); window.scrollTo(0, 0); } }, 'Следваща')),

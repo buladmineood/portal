@@ -1,5 +1,5 @@
 // Втора стъпка за операторите без код от телефона в общия вход: код по служебния имейл.
-import { api, h, showError, showFieldErrors } from './core.js?v=818fa4d151';
+import { api, h, showError, showFieldErrors } from './core.js?v=bb6536b89c';
 
 const form = document.getElementById('mfa-form');
 const alert = document.getElementById('mfa-alert');

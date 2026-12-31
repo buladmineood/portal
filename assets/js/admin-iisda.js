@@ -1,7 +1,7 @@
 // Раздел „Адм. регистър“ в конструктора на услуги: търсене в Административния регистър (ИИСДА), избор на
 // администрацията, преглед на таксите, срока и образците и попълване на услугата с тях.
 // След запазване връзката остава и всяка нощ проверяваме за промени; откритите се приемат или пренебрегват тук.
-import { api, formatTime, h, icon, toast } from './core.js?v=818fa4d151';
+import { api, formatTime, h, icon, toast } from './core.js?v=bb6536b89c';
 
 const enc = encodeURIComponent;
 // До толкова администрации всяка е вариант с цена на БУЛАДМИН; над това клиентът избира от списък.
@@ -229,7 +229,7 @@ export function iisdaPanel({ service, isAdmin, requesterMissing = [], fill, setL
       };
       const filter = h('input', { type: 'search', placeholder: 'Филтър по име', 'aria-label': 'Филтър на таблицата' });
       const body = h('tbody', {}, rows.map((r) => h('tr', { 'data-name': r.n.toLocaleLowerCase('bg') },
-        h('td', {}, r.url ? external(r.url, r.n) : r.n), h('td', {}, money(r, 0)), h('td', {}, money(r, 1)), h('td', {}, money(r, 2)), h('td', { class: 'small' }, days(r)))));
+        h('td', { 'data-label': 'Администрация' }, r.url ? external(r.url, r.n) : r.n), h('td', { 'data-label': 'Обикновена' }, money(r, 0)), h('td', { 'data-label': 'Бърза' }, money(r, 1)), h('td', { 'data-label': 'Експресна' }, money(r, 2)), h('td', { class: 'small', 'data-label': 'Срок' }, days(r)))));
       filter.addEventListener('input', () => { const t = filter.value.trim().toLocaleLowerCase('bg'); for (const tr of body.children) tr.hidden = !!t && !tr.dataset.name.includes(t); });
       filter.addEventListener('keydown', (e) => { if (e.key === 'Enter') e.preventDefault(); });
       detail.replaceChildren(h('section', { class: 'card stack iisda-detail' },
@@ -274,9 +274,9 @@ export function iisdaPanel({ service, isAdmin, requesterMissing = [], fill, setL
         h('div', { class: 'table-wrap' }, h('table', { class: 'variants-table iisda-compare' },
           h('thead', {}, h('tr', {}, ['Администрация', 'Обикновена', 'Бърза', 'Експресна', 'Срок'].map((t) => h('th', { scope: 'col' }, t)))),
           h('tbody', {}, offices.map(({ details: d }) => h('tr', {},
-            h('td', {}, d.url ? external(d.url, d.batchName) : d.batchName),
-            h('td', {}, cell(d.payment, 'normal')), h('td', {}, cell(d.payment, 'fast')), h('td', {}, cell(d.payment, 'express')),
-            h('td', { class: 'small' }, d.grantTerm || '—')))))),
+            h('td', { 'data-label': 'Администрация' }, d.url ? external(d.url, d.batchName) : d.batchName),
+            h('td', { 'data-label': 'Обикновена' }, cell(d.payment, 'normal')), h('td', { 'data-label': 'Бърза' }, cell(d.payment, 'fast')), h('td', { 'data-label': 'Експресна' }, cell(d.payment, 'express')),
+            h('td', { class: 'small', 'data-label': 'Срок' }, d.grantTerm || '—')))))),
         offices.some((o) => o.details.payment?.currency === 'BGN') && h('p', { class: 'small muted' }, 'Таксите в лева са превърнати в евро по фиксирания курс 1,95583.'),
         offices.map(({ details: d }) => (d.documents.length || d.payment?.note) && h('details', {}, h('summary', {}, `${d.batchName}: образци и пояснения`),
           d.payment?.note && h('p', { class: 'small pre-line' }, d.payment.note),
